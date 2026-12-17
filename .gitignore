@@ -1,0 +1,16 @@
+# Configuració local de Visual Studio
+.vs/
+*.user
+*.suo
+*.rsuser
+*.userosscache
+*.sln.docstates
+
+# Fitxers generats per MSBuild i resultats de proves
+[Bb]in/
+[Oo]bj/
+[Tt]est[Rr]esults/
+
+# Fitxers locals de l’Explorador de Windows
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,176 @@
+﻿<Window x:Class="ImageResizer.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:ImageResizer"
+        Title="Llenç · Editor d’imatges" Width="1240" Height="790" MinWidth="780" MinHeight="540"
+        Icon="pack://application:,,,/ImageResizer;component/Assets/Llenc.ico"
+        WindowStartupLocation="CenterScreen" Background="#15121B" Foreground="{StaticResource Ink}"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
+        AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop" Closing="OnClosing">
+    <Window.InputBindings>
+        <KeyBinding Key="O" Modifiers="Control" Command="{x:Static ApplicationCommands.Open}"/>
+        <KeyBinding Key="S" Modifiers="Control" Command="{x:Static ApplicationCommands.Save}"/>
+        <KeyBinding Key="S" Modifiers="Control+Shift" Command="{x:Static ApplicationCommands.SaveAs}"/>
+        <KeyBinding Key="Z" Modifiers="Control" Command="{x:Static ApplicationCommands.Undo}"/>
+        <KeyBinding Key="Y" Modifiers="Control" Command="{x:Static ApplicationCommands.Redo}"/>
+    </Window.InputBindings>
+    <Window.CommandBindings>
+        <CommandBinding Command="Open" Executed="OpenClick"/>
+        <CommandBinding Command="Save" CanExecute="SaveCanExecute" Executed="SaveClick"/>
+        <CommandBinding Command="SaveAs" CanExecute="ImageCanExecute" Executed="SaveAsClick"/>
+        <CommandBinding Command="Undo" CanExecute="UndoCanExecute" Executed="UndoClick"/>
+        <CommandBinding Command="Redo" CanExecute="RedoCanExecute" Executed="RedoClick"/>
+    </Window.CommandBindings>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="64"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="48"/>
+        </Grid.RowDefinitions>
+        <Border Background="{StaticResource Panel}" BorderBrush="#3C3347" BorderThickness="0,0,0,1">
+            <DockPanel Margin="18,0" LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Explorador" Click="ExplorerClick" ToolTip="Configura l’obertura des del menú contextual del Windows" Margin="0,0,12,0"/>
+                    <Button Content="Desa com…" Command="SaveAs" Margin="0,0,8,0"/>
+                    <Button Content="Desa" Command="Save" Style="{StaticResource Primary}" ToolTip="Sobreescriu el fitxer actual (Ctrl+S)"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Llenç" FontSize="23" FontWeight="SemiBold" Foreground="{StaticResource Accent}" Margin="0,0,17,0" VerticalAlignment="Center"/>
+                    <Button Content="_Obre…" Command="Open" Margin="0,0,8,0"/>
+                    <Button Content="↶" Command="Undo" FontSize="16" ToolTip="Desfés (Ctrl+Z)" AutomationProperties.Name="Desfés" Margin="0,0,4,0"/>
+                    <Button Content="↷" Command="Redo" FontSize="16" ToolTip="Refés (Ctrl+Y)" AutomationProperties.Name="Refés" Margin="0,0,4,0"/>
+                    <Button x:Name="ResetButton" Content="Restaura" Click="ResetClick" IsEnabled="False" ToolTip="Recupera la imatge tal com es va obrir"/>
+                </StackPanel>
+                <TextBlock x:Name="FileTitle" Margin="18,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}"/>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Row="1" Margin="14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="350"/>
+                <ColumnDefinition Width="14"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Background="{StaticResource Panel}" CornerRadius="12" BorderBrush="#3C3347" BorderThickness="1" Padding="16">
+                <DockPanel x:Name="Tools" IsEnabled="False">
+                    <ListBox x:Name="ToolSelector" DockPanel.Dock="Top" Background="#15121B" BorderThickness="0"
+                             Padding="4" Margin="0,0,0,20" SelectedIndex="0" SelectionChanged="ToolChanged"
+                             AutomationProperties.Name="Eines d’edició">
+                        <ListBox.ItemsPanel>
+                            <ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate>
+                        </ListBox.ItemsPanel>
+                        <ListBoxItem Content="Retall"/>
+                        <ListBoxItem Content="Millora"/>
+                        <ListBoxItem Content="Mida"/>
+                        <ListBoxItem Content="Fitxer"/>
+                    </ListBox>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <Grid>
+                            <StackPanel x:Name="CropPanel">
+                                <TextBlock Text="Retalla i gira" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,18"/>
+                                <DockPanel>
+                                    <TextBlock x:Name="AngleLabel" DockPanel.Dock="Right" Text="0,0°" Foreground="{StaticResource Accent}"/>
+                                    <TextBlock Text="Redreça"/>
+                                </DockPanel>
+                                <Slider x:Name="Angle" Minimum="-45" Maximum="45" TickFrequency="0.1" IsSnapToTickEnabled="True"
+                                        ValueChanged="AngleChanged" AutomationProperties.Name="Angle de redreçament"/>
+                                <UniformGrid Rows="2" Columns="2" Margin="0,0,0,17">
+                                    <Button Content="↶  Gira 90°" Tag="left" Click="TransformClick" Margin="0,0,3,6"/>
+                                    <Button Content="↷  Gira 90°" Tag="right" Click="TransformClick" Margin="3,0,0,6"/>
+                                    <Button Content="Reflex horitzontal" Tag="horizontal" Click="TransformClick" Margin="0,0,3,0"/>
+                                    <Button Content="Reflex vertical" Tag="vertical" Click="TransformClick" Margin="3,0,0,0"/>
+                                </UniformGrid>
+                                <TextBlock Text="Relació d’aspecte" Margin="0,0,0,8"/>
+                                <ListBox x:Name="Aspects" SelectedIndex="0" SelectionChanged="AspectChanged"
+                                         Background="#15121B" BorderThickness="0" Padding="4" AutomationProperties.Name="Relació d’aspecte">
+                                    <ListBox.ItemsPanel>
+                                        <ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate>
+                                    </ListBox.ItemsPanel>
+                                </ListBox>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,13,0,14" Text="Arrossega el marc o els tiradors. Mou el llenç amb el botó central o amb Espai i el botó esquerre."/>
+                                <Button Content="Aplica el retall" Style="{StaticResource Primary}" Click="ApplyCropClick"/>
+                                <Button Content="Reinicia el marc i l’angle" Click="ClearCropClick" Margin="0,8,0,0"/>
+                            </StackPanel>
+
+                            <StackPanel x:Name="AdjustPanel" Visibility="Collapsed">
+                                <TextBlock Text="Ajusta la imatge" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,18"/>
+                                <TextBlock Text="{Binding Value, ElementName=Brightness, StringFormat=Lluminositat  {0:+0;-0;0}}"/>
+                                <Slider x:Name="Brightness" Minimum="-100" Maximum="100" ValueChanged="AdjustmentChanged" AutomationProperties.Name="Lluminositat"/>
+                                <TextBlock Text="{Binding Value, ElementName=Contrast, StringFormat=Contrast  {0:+0;-0;0}}"/>
+                                <Slider x:Name="Contrast" Minimum="-100" Maximum="100" ValueChanged="AdjustmentChanged" AutomationProperties.Name="Contrast"/>
+                                <TextBlock Text="{Binding Value, ElementName=Saturation, StringFormat=Saturació  {0:+0;-0;0}}"/>
+                                <Slider x:Name="Saturation" Minimum="-100" Maximum="100" ValueChanged="AdjustmentChanged" AutomationProperties.Name="Saturació"/>
+                                <TextBlock Text="{Binding Value, ElementName=Warmth, StringFormat=Temperatura de color  {0:+0;-0;0}}"/>
+                                <Slider x:Name="Warmth" Minimum="-100" Maximum="100" ValueChanged="AdjustmentChanged" AutomationProperties.Name="Temperatura de color"/>
+                                <TextBlock Text="{Binding Value, ElementName=Tint, StringFormat=Tint verd–magenta  {0:+0;-0;0}}"/>
+                                <Slider x:Name="Tint" Minimum="-100" Maximum="100" ValueChanged="AdjustmentChanged" AutomationProperties.Name="Tint"/>
+                                <Button Content="Aplica els ajustos" Style="{StaticResource Primary}" Click="ApplyAdjustClick" Margin="0,12,0,0"/>
+                                <Button Content="Reinicia els ajustos" Click="ClearAdjustClick" Margin="0,8,0,0"/>
+                            </StackPanel>
+
+                            <StackPanel x:Name="ResizePanel" Visibility="Collapsed">
+                                <TextBlock Text="Redimensiona" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,18"/>
+                                <TextBlock Text="Mida predefinida" Margin="0,0,0,6"/>
+                                <ComboBox x:Name="SizePresets" SelectionChanged="PresetChanged" AutomationProperties.Name="Mida predefinida" Padding="8,5">
+                                    <ComboBoxItem Content="Personalitzada"/>
+                                    <ComboBoxItem Content="640 × 480 px" Tag="640,480"/>
+                                    <ComboBoxItem Content="1280 × 720 px" Tag="1280,720"/>
+                                    <ComboBoxItem Content="1920 × 1080 px" Tag="1920,1080"/>
+                                    <ComboBoxItem Content="3840 × 2160 px" Tag="3840,2160"/>
+                                </ComboBox>
+                                <Grid Margin="0,14,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <Label Content="Amplada (px)" Target="{Binding ElementName=PixelWidth}" Foreground="{StaticResource Ink}" Padding="0,0,0,5"/>
+                                        <TextBox x:Name="PixelWidth" MaxLength="7" TextChanged="DimensionChanged"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <Label Content="Alçada (px)" Target="{Binding ElementName=PixelHeight}" Foreground="{StaticResource Ink}" Padding="0,0,0,5"/>
+                                        <TextBox x:Name="PixelHeight" MaxLength="7" TextChanged="DimensionChanged"/>
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox x:Name="KeepAspect" Content="Mantén la relació d’aspecte" IsChecked="True"
+                                          Checked="KeepAspectChanged" Unchecked="KeepAspectChanged" Margin="0,14,0,8"/>
+                                <TextBlock Style="{StaticResource Caption}" Text="Amb la proporció fixada, les mides predefinides són els límits d’un rectangle." Margin="0,6,0,14"/>
+                                <Button Content="Aplica la mida" Style="{StaticResource Primary}" Click="ApplyResizeClick"/>
+                            </StackPanel>
+
+                            <StackPanel x:Name="InfoPanel" Visibility="Collapsed">
+                                <TextBlock Text="Informació del fitxer" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,15"/>
+                                <TextBox x:Name="ImageInfo" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
+                                         Background="Transparent" Padding="0" AutomationProperties.Name="Informació de la imatge"/>
+                            </StackPanel>
+                        </Grid>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <Border Grid.Column="2" Background="#100E15" CornerRadius="12" BorderBrush="#3C3347" BorderThickness="1" Padding="1">
+                <Grid ClipToBounds="True">
+                    <local:ImageSurface x:Name="CanvasView" Focusable="True" AutomationProperties.Name="Llenç de la imatge"/>
+                    <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock Text="Obre una imatge" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                        <TextBlock Text="Tria un fitxer o arrossega’l aquí." Style="{StaticResource Caption}" HorizontalAlignment="Center" Margin="0,8,0,17"/>
+                        <Button Content="Tria un fitxer…" Command="Open" Style="{StaticResource Primary}" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <Border Grid.Row="2" Background="{StaticResource Panel}" BorderBrush="#3C3347" BorderThickness="0,1,0,0">
+            <DockPanel Margin="16,0">
+                <StackPanel x:Name="ZoomTools" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" IsEnabled="False">
+                    <Button Content="Encaixa" Click="FitClick" Margin="0,0,9,0"/>
+                    <Button Content="−" Click="ZoomOutClick" AutomationProperties.Name="Allunya"/>
+                    <TextBlock x:Name="ZoomLabel" Text="100%" Width="60" TextAlignment="Center" VerticalAlignment="Center"/>
+                    <Button Content="+" Click="ZoomInClick" AutomationProperties.Name="Apropa"/>
+                    <Button Content="1:1" Click="ActualSizeClick" ToolTip="Un píxel de la imatge per píxel de pantalla" Margin="8,0,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="StatusLine" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
