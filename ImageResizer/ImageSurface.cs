@@ -25,6 +25,8 @@ namespace ImageResizer
 
         private Rect dragCrop;
         private DragMode dragMode;
+        private Point dragOrigin;
+        private double dragScale;
         private Point dragStart;
         private int edgeX;
         private int edgeY;
@@ -41,7 +43,7 @@ namespace ImageResizer
         #region Private Nested Types
 
         /// <summary>Identifica la interacció activa durant un arrossegament del ratolí.</summary>
-        private enum DragMode { None, Pan, Move, Resize }
+        private enum DragMode { None, Pan, Resize }
 
         #endregion Private Nested Types
 
@@ -51,9 +53,25 @@ namespace ImageResizer
         /// <value>Punt central en coordenades del control.</value>
         private Point Center => new(ActualWidth / 2, ActualHeight / 2);
 
+        /// <summary>Obtén el rectangle de retall en coordenades del control.</summary>
+        /// <value>Marc visible amb l’escala i el desplaçament actuals.</value>
+        private Rect Frame => new(ToView(Crop.TopLeft), ToView(Crop.BottomRight));
+
         /// <summary>Obtén la posició del cantó superior esquerre de la imatge a la vista.</summary>
         /// <value>Punt en coordenades del control després de tenir en compte l’escala i el desplaçament.</value>
         private Point Origin => Center + pan - new Vector(width * scale / 2, height * scale / 2);
+
+        /// <summary>Obtén l’espai útil per mostrar la imatge i els tiradors.</summary>
+        /// <value>Rectangle centrat al control amb un marge visual al voltant.</value>
+        private Rect Viewport
+        {
+            get
+            {
+                double usableWidth = Math.Max(1, ActualWidth - 40);
+                double usableHeight = Math.Max(1, ActualHeight - 40);
+                return new Rect(Center.X - usableWidth / 2, Center.Y - usableHeight / 2, usableWidth, usableHeight);
+            }
+        }
 
         #endregion Private Properties
 
@@ -102,6 +120,15 @@ namespace ImageResizer
         private static double Clamp(double value, double minimum, double maximum) =>
             Math.Max(minimum, Math.Min(value, maximum));
 
+        /// <summary>Limita la posició de la imatge perquè cobreixi un interval.</summary>
+        /// <param name="origin">Posició sol·licitada del cantó de la imatge.</param>
+        /// <param name="start">Inici de l’interval que ha de quedar cobert.</param>
+        /// <param name="end">Final de l’interval que ha de quedar cobert.</param>
+        /// <param name="size">Longitud visible de la imatge en aquest eix.</param>
+        /// <returns>Posició limitada o centrada si la imatge és més curta que l’interval.</returns>
+        private static double ClampOrigin(double origin, double start, double end, double size) =>
+            size < end - start ? (start + end - size) / 2 : Clamp(origin, end - size, start);
+
         /// <summary>Limita la mida d’un costat del retall a l’espai disponible.</summary>
         /// <param name="value">Mida sol·licitada.</param>
         /// <param name="minimum">Mida mínima preferida.</param>
@@ -138,12 +165,22 @@ namespace ImageResizer
 
         #region Private Methods
 
+        /// <summary>Centra el retall i l’amplia fins que ocupa el màxim espai disponible.</summary>
+        private void FrameCrop()
+        {
+            fit = false;
+            scale = ScaleToFit(Crop.Width, Crop.Height);
+            Point cropCenter = Handle(Crop, 0, 0);
+            pan = new Vector((width / 2 - cropCenter.X) * scale, (height / 2 - cropCenter.Y) * scale);
+            Refresh();
+        }
+
         /// <summary>Identifica la part del marc de retall que hi ha sota el punter.</summary>
         /// <param name="point">Posició del punter en coordenades del control.</param>
         /// <returns>Mode d’arrossegament i components horitzontal i vertical del tirador detectat. Els components valen zero si no s’ha detectat cap tirador.</returns>
         private (DragMode Mode, int X, int Y) HitTestCrop(Point point)
         {
-            Rect frame = new Rect(ToView(Crop.TopLeft), ToView(Crop.BottomRight));
+            Rect frame = Frame;
             double nearest = 100;
             (DragMode None, int, int) hit = (DragMode.None, 0, 0);
             for (int y = -1; y <= 1; y++)
@@ -160,14 +197,35 @@ namespace ImageResizer
                     }
                 }
 
-            return hit.Item1 == DragMode.None && frame.Contains(point) ? (DragMode.Move, 0, 0) : hit;
+            return hit.Item1 == DragMode.None && frame.Contains(point) ? (DragMode.Pan, 0, 0) : hit;
+        }
+
+        /// <summary>Desplaça la imatge mantenint visible el marc del retall.</summary>
+        /// <param name="origin">Cantó superior esquerre sol·licitat per a la imatge.</param>
+        /// <param name="frame">Marc fix del retall, en coordenades del control, o un rectangle buit si no hi ha retall actiu.</param>
+        private void PositionImage(Point origin, Rect frame)
+        {
+            Rect bounds = frame.IsEmpty ? Viewport : frame;
+            Point bounded = new Point(
+                ClampOrigin(origin.X, bounds.Left, bounds.Right, width * scale),
+                ClampOrigin(origin.Y, bounds.Top, bounds.Bottom, height * scale));
+            pan += bounded - Origin;
+            if (!frame.IsEmpty)
+            {
+                double cropWidth = Math.Min(width, frame.Width / scale);
+                double cropHeight = Math.Min(height, frame.Height / scale);
+                Point start = ToImage(frame.TopLeft);
+                Crop = new Rect(Clamp(start.X, 0, width - cropWidth), Clamp(start.Y, 0, height - cropHeight),
+                    cropWidth, cropHeight);
+            }
         }
 
         /// <summary>Redimensiona el marc des del tirador actiu i el limita a la imatge.</summary>
-        /// <param name="delta">Desplaçament del punter des de l’inici de l’arrossegament, en coordenades de la imatge.</param>
-        /// <remarks>Si hi ha una relació d’aspecte fixada, s’aplica a les dues dimensions durant tot l’arrossegament.</remarks>
-        private void ResizeCrop(Vector delta)
+        /// <param name="point">Posició actual del punter en coordenades del control.</param>
+        /// <remarks>La referència del gest es manté fixa encara que el zoom variï mentre creix el marc.</remarks>
+        private void ResizeCrop(Point point)
         {
+            Vector delta = (point - dragStart) / dragScale;
             Point anchor = Handle(dragCrop, -edgeX, -edgeY);
             double w = dragCrop.Width + edgeX * delta.X;
             double h = dragCrop.Height + edgeY * delta.Y;
@@ -188,7 +246,21 @@ namespace ImageResizer
             }
 
             Crop = new Rect(Start(anchor.X, w, edgeX), Start(anchor.Y, h, edgeY), w, h);
+            Rect bounds = Viewport;
+            scale = Math.Min(dragScale, ScaleToFit(w, h));
+            Point fixedHandle = dragOrigin + (Vector)anchor * dragScale;
+            double left = Clamp(fixedHandle.X + (Crop.X - anchor.X) * scale, bounds.Left, bounds.Right - w * scale);
+            double top = Clamp(fixedHandle.Y + (Crop.Y - anchor.Y) * scale, bounds.Top, bounds.Bottom - h * scale);
+            Point origin = new Point(left - Crop.X * scale, top - Crop.Y * scale);
+            pan += origin - Origin;
         }
+
+        /// <summary>Calcula l’escala màxima que permet mostrar un rectangle sencer.</summary>
+        /// <param name="rectWidth">Amplada del rectangle en píxels de la imatge.</param>
+        /// <param name="rectHeight">Alçada del rectangle en píxels de la imatge.</param>
+        /// <returns>Factor d’escala que encaixa el rectangle a la zona visible.</returns>
+        private double ScaleToFit(double rectWidth, double rectHeight) =>
+            Math.Min(Viewport.Width / rectWidth, Viewport.Height / rectHeight);
 
         /// <summary>Converteix un punt del control a coordenades de la imatge.</summary>
         /// <param name="p">Punt en coordenades del control.</param>
@@ -203,8 +275,12 @@ namespace ImageResizer
         /// <summary>Recalcula l’escala si l’encaix automàtic és actiu i actualitza la vista.</summary>
         private void UpdateFit()
         {
-            if (fit && width > 0 && height > 0)
-                scale = Math.Min(Math.Max(1, ActualWidth - 40) / width, Math.Max(1, ActualHeight - 40) / height);
+            if (image is not null)
+            {
+                double minimum = ScaleToFit(width, height);
+                scale = fit ? minimum : Math.Max(scale, minimum);
+                PositionImage(Origin, Rect.Empty);
+            }
 
             Refresh();
         }
@@ -217,11 +293,28 @@ namespace ImageResizer
             if (image is null)
                 return;
 
+            Rect frame = CropVisible ? Frame : Rect.Empty;
+            double fitScale = ScaleToFit(width, height);
+            double limit = Math.Max(32, Math.Max(fitScale, scale));
+            if (CropVisible)
+                limit = Math.Max(limit, Math.Min(frame.Width, frame.Height));
+
+            double next = Clamp(target, fitScale, limit);
+            if (next == scale)
+                return;
+
             Point pixel = ToImage(anchor);
-            double fitScale = Math.Min(Math.Max(1, ActualWidth - 40) / width, Math.Max(1, ActualHeight - 40) / height);
-            scale = Clamp(target, Math.Min(0.01, fitScale / 2), 32);
-            fit = false;
-            pan = anchor - Center - new Vector((pixel.X - width / 2) * scale, (pixel.Y - height / 2) * scale);
+            scale = next;
+            fit = !CropVisible && scale == fitScale;
+            if (CropVisible)
+            {
+                double factor = Math.Min(1, Math.Min(width * scale / frame.Width, height * scale / frame.Height));
+                Point center = Handle(frame, 0, 0);
+                frame = new Rect(center.X - frame.Width * factor / 2, center.Y - frame.Height * factor / 2,
+                    frame.Width * factor, frame.Height * factor);
+            }
+
+            PositionImage(anchor - (Vector)pixel * scale, frame);
             Refresh();
         }
 
@@ -233,8 +326,11 @@ namespace ImageResizer
         /// <param name="e">Dades de l’esdeveniment de pèrdua de captura.</param>
         protected override void OnLostMouseCapture(MouseEventArgs e)
         {
+            bool resized = dragMode == DragMode.Resize && Crop != dragCrop;
             dragMode = DragMode.None;
             Cursor = Cursors.Arrow;
+            if (resized)
+                FrameCrop();
             base.OnLostMouseCapture(e);
         }
 
@@ -250,8 +346,6 @@ namespace ImageResizer
                 (e.ChangedButton == MouseButton.Left && Keyboard.IsKeyDown(Key.Space)))
             {
                 dragMode = DragMode.Pan;
-                dragStart = p;
-                Cursor = Cursors.Hand;
             }
             else if (e.ChangedButton == MouseButton.Left && CropVisible)
             {
@@ -259,14 +353,20 @@ namespace ImageResizer
                 dragMode = hit.Mode;
                 edgeX = hit.X;
                 edgeY = hit.Y;
-                dragCrop = Crop;
-                dragStart = ToImage(p);
             }
 
             if (dragMode != DragMode.None)
             {
+                dragCrop = Crop;
+                dragOrigin = Origin;
+                dragScale = scale;
+                dragStart = p;
+                if (dragMode == DragMode.Pan)
+                    Cursor = Cursors.Hand;
+
                 Focus();
-                CaptureMouse();
+                if (!CaptureMouse())
+                    dragMode = DragMode.None;
                 e.Handled = true;
             }
         }
@@ -279,23 +379,15 @@ namespace ImageResizer
             if (dragMode == DragMode.Pan)
             {
                 fit = false;
-                pan += p - dragStart;
+                PositionImage(Origin + (p - dragStart), CropVisible ? Frame : Rect.Empty);
                 dragStart = p;
                 Refresh();
                 return;
             }
 
-            Vector delta = ToImage(p) - dragStart;
-            if (dragMode == DragMode.Move)
+            if (dragMode == DragMode.Resize)
             {
-                Crop = new Rect(Clamp(dragCrop.X + delta.X, 0, Math.Max(0, width - dragCrop.Width)),
-                    Clamp(dragCrop.Y + delta.Y, 0, Math.Max(0, height - dragCrop.Height)),
-                    dragCrop.Width, dragCrop.Height);
-                Refresh();
-            }
-            else if (dragMode == DragMode.Resize)
-            {
-                ResizeCrop(delta);
+                ResizeCrop(p);
                 Refresh();
             }
             else if (image is not null && CropVisible)
@@ -303,7 +395,7 @@ namespace ImageResizer
                 (DragMode Mode, int X, int Y) hit = HitTestCrop(p);
                 Cursor = hit.Mode switch
                 {
-                    DragMode.Move => Cursors.SizeAll,
+                    DragMode.Pan => Cursors.Hand,
                     DragMode.Resize when hit.X == 0 => Cursors.SizeNS,
                     DragMode.Resize when hit.Y == 0 => Cursors.SizeWE,
                     DragMode.Resize when hit.X == hit.Y => Cursors.SizeNWSE,
@@ -335,7 +427,9 @@ namespace ImageResizer
             if (image is null)
                 return;
 
-            ZoomAt(e.GetPosition(this), scale * Math.Pow(1.2, e.Delta / 120.0));
+            if (dragMode == DragMode.None)
+                ZoomAt(e.GetPosition(this), scale * Math.Pow(1.2, e.Delta / 120.0));
+
             e.Handled = true;
         }
 
@@ -368,7 +462,7 @@ namespace ImageResizer
             if (!CropVisible || Crop.IsEmpty)
                 return;
 
-            Rect frame = new Rect(ToView(Crop.TopLeft), ToView(Crop.BottomRight));
+            Rect frame = Frame;
             dc.DrawGeometry(Shade, null, new CombinedGeometry(GeometryCombineMode.Exclude,
                 new RectangleGeometry(imageRect), new RectangleGeometry(frame)));
             dc.DrawRectangle(null, Outline, frame);
@@ -399,12 +493,15 @@ namespace ImageResizer
             }
         }
 
-        /// <summary>Recalcula l’encaix de la imatge quan canvia la mida del control.</summary>
+        /// <summary>Reencaixa el retall o actualitza la vista quan canvia la mida del control.</summary>
         /// <param name="sizeInfo">Dades del canvi de mida del control.</param>
         protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
         {
             base.OnRenderSizeChanged(sizeInfo);
-            UpdateFit();
+            if (image is not null && CropVisible && !fit && dragMode == DragMode.None)
+                FrameCrop();
+            else
+                UpdateFit();
         }
 
         #endregion Protected Methods
@@ -446,7 +543,7 @@ namespace ImageResizer
         public void RestoreCrop(Rect rectangle)
         {
             Crop = rectangle;
-            Refresh();
+            FrameCrop();
         }
 
         /// <summary>Estableix la relació d’aspecte del retall i centra el marc més gran que hi cap.</summary>
@@ -460,7 +557,10 @@ namespace ImageResizer
             double cropWidth = ratio > 0 ? Math.Min(width, height * ratio) : width;
             double cropHeight = ratio > 0 ? Math.Min(height, width / ratio) : height;
             Crop = new Rect((width - cropWidth) / 2, (height - cropHeight) / 2, cropWidth, cropHeight);
-            Refresh();
+            if (CropVisible)
+                FrameCrop();
+            else
+                Refresh();
         }
 
         /// <summary>Assigna la imatge que ha de mostrar el control.</summary>
@@ -477,7 +577,8 @@ namespace ImageResizer
             {
                 Angle = 0;
                 SetAspect(ratio);
-                Fit();
+                if (!CropVisible)
+                    Fit();
             }
             else
             {

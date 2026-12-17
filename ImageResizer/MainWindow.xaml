@@ -90,7 +90,7 @@
                                         <ItemsPanelTemplate><UniformGrid Columns="4"/></ItemsPanelTemplate>
                                     </ListBox.ItemsPanel>
                                 </ListBox>
-                                <TextBlock Style="{StaticResource Caption}" Margin="0,13,0,14" Text="Arrossega el marc o els tiradors. Mou el llenç amb el botó central o amb Espai i el botó esquerre."/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,13,0,14" Text="Arrossega la imatge dins del marc per enquadrar-la. Fes zoom amb la roda i ajusta el retall amb els tiradors."/>
                                 <Button Content="Aplica el retall" Style="{StaticResource Primary}" Click="ApplyCropClick"/>
                                 <Button Content="Reinicia el marc i l’angle" Click="ClearCropClick" Margin="0,8,0,0"/>
                             </StackPanel>
@@ -167,8 +167,10 @@
                     <Button Content="−" Click="ZoomOutClick" AutomationProperties.Name="Allunya"/>
                     <TextBlock x:Name="ZoomLabel" Text="100%" Width="60" TextAlignment="Center" VerticalAlignment="Center"/>
                     <Button Content="+" Click="ZoomInClick" AutomationProperties.Name="Apropa"/>
-                    <Button Content="1:1" Click="ActualSizeClick" ToolTip="Un píxel de la imatge per píxel de pantalla" Margin="8,0,0,0"/>
+                    <Button Content="1:1" Click="ActualSizeClick" ToolTip="Mida en píxels de la pantalla, amb el límit mínim d’encaix" Margin="8,0,0,0"/>
                 </StackPanel>
+                <TextBlock x:Name="ProgramVersion" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,18,0"
+                           Foreground="{StaticResource Muted}" ToolTip="Versió de Llenç"/>
                 <TextBlock x:Name="StatusLine" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}"/>
             </DockPanel>
         </Border>

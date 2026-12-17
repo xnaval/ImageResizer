@@ -79,6 +79,8 @@ namespace ImageResizer
         public MainWindow()
         {
             InitializeComponent();
+            Version version = typeof(MainWindow).Assembly.GetName().Version!;
+            ProgramVersion.Text = $"v{version.ToString(3)}";
             Aspects.ItemsSource = AspectChoices;
             Aspects.SelectedIndex = 0;
             SizePresets.SelectedIndex = 0;
