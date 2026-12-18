@@ -18,8 +18,8 @@ namespace ImageResizer
         /// <summary>Opcions de relació d’aspecte en l’ordre en què apareixen al selector.</summary>
         private static readonly AspectChoice[] AspectChoices = 
         [
-            new("Lliure", 0), new("Original", -1), new("1:1", 1), new("4:5", 4d / 5),
-            new("5:4", 5d / 4), new("16:9", 16d / 9), new("9:16", 9d / 16), new("4:3", 4d / 3),
+            new("Lliure", 0), new("Original", -1), new("16:9", 16d / 9), new("9:16", 9d / 16),
+            new("1:1", 1), new("4:5", 4d / 5), new("5:4", 5d / 4), new("4:3", 4d / 3),
             new("3:4", 3d / 4), new("3:2", 3d / 2), new("2:3", 2d / 3), new("5:7", 5d / 7),
             new("7:5", 7d / 5), new("1:2", 0.5), new("2:1", 2), new("21:9", 21d / 9)
         ];
@@ -206,7 +206,7 @@ namespace ImageResizer
             {
                 BitmapSource result = ImageOperations.Crop(current, rect, Angle.Value);
                 updating = true;
-                Aspects.SelectedIndex = 0;
+                Aspects.SelectedIndex = 2; // Per defecte 16:9
                 updating = false;
                 Commit(result, resetView: true);
             }, "No s’ha pogut aplicar el retall.");
@@ -227,25 +227,25 @@ namespace ImageResizer
             _ => true
         });
 
-        /// <summary>Aplica la predefinició de mida seleccionada.</summary>
+        /// <summary>Aplica la mida predefinida i, si es manté la proporció, calcula l’alçada a partir de l’amplada.</summary>
         private void ApplyPreset()
         {
             if (current is null || SizePresets.SelectedItem is not ComboBoxItem { Tag: string size })
                 return;
 
             string[] pieces = size.Split(',');
-            int width = int.Parse(pieces[0]);
-            int height = int.Parse(pieces[1]);
+            updating = true;
+            PixelWidth.Text = pieces[0];
             if (KeepAspect.IsChecked == true)
             {
-                double scale = Math.Min((double)width / current.PixelWidth, (double)height / current.PixelHeight);
-                width = Math.Max(1, (int)Math.Round(current.PixelWidth * scale));
-                height = Math.Max(1, (int)Math.Round(current.PixelHeight * scale));
+                widthWasEdited = true;
+                RecalculateLinkedDimension();
+            }
+            else
+            {
+                PixelHeight.Text = pieces[1];
             }
 
-            updating = true;
-            PixelWidth.Text = width.ToString();
-            PixelHeight.Text = height.ToString();
             updating = false;
             CheckResizeDraft();
         }
@@ -886,6 +886,7 @@ namespace ImageResizer
                 updating = true;
                 ToolSelector.SelectedIndex = activeTool = 0;
                 Aspects.SelectedIndex = 0;
+                SizePresets.SelectedIndex = 0;
                 updating = false;
                 ShowTool();
                 RefreshImage(resetView: true);

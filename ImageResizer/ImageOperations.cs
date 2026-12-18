@@ -1,4 +1,6 @@
 ﻿using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -41,14 +43,76 @@ namespace ImageResizer
     internal static class ImageOperations
     {
 
+        #region Private Constant/Read-Only Fields
+
+        private const string NativeSaveFilter = "PNG (*.png)|*.png|JPEG (*.jpg)|*.jpg|BMP (*.bmp)|*.bmp|TIFF (*.tiff)|*.tiff|GIF (*.gif)|*.gif|JPEG XR (*.jxr)|*.jxr";
+        private static readonly Guid WebpContainerFormat = new Guid("E094B0E2-67F2-45B3-B0EA-115337CA7CF3");
+
+        #endregion Private Constant/Read-Only Fields
+
         #region Public Constant/Read-Only Fields
 
         public const string Extensions = ".jpg;.jpeg;.jpe;.jfif;.png;.bmp;.dib;.gif;.tif;.tiff;.ico;.wdp;.jxr;.webp;.heic;.heif;.avif";
-        public const string SaveFilter = "PNG (*.png)|*.png|JPEG (*.jpg)|*.jpg|BMP (*.bmp)|*.bmp|TIFF (*.tiff)|*.tiff|GIF (*.gif)|*.gif|JPEG XR (*.jxr)|*.jxr";
 
         #endregion Public Constant/Read-Only Fields
 
+        #region Public Static Properties
+
+        /// <summary>Obtén els formats disponibles al diàleg de desament.</summary>
+        /// <value>Filtre amb WebP quan el sistema disposa d’un codificador WIC compatible.</value>
+        public static string SaveFilter => CanEncode(".webp") ? NativeSaveFilter + "|WebP (*.webp)|*.webp" : NativeSaveFilter;
+
+        #endregion Public Static Properties
+
         #region Private Static Methods
+
+        /// <summary>Compta els fotogrames declarats al contenidor WebP.</summary>
+        /// <param name="stream">Flux del fitxer WebP, situat al principi.</param>
+        /// <returns>Nombre de blocs de fotograma o zero si el fitxer no en conté.</returns>
+        /// <remarks>Permet detectar animacions encara que el descodificador només exposi el primer fotograma.</remarks>
+        private static int CountWebpFrames(Stream stream)
+        {
+            using BinaryReader reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
+            if (stream.Length < 12 || reader.ReadUInt32() != 0x46464952) // RIFF
+                return 0;
+
+            long end = Math.Min(stream.Length, 8L + reader.ReadUInt32());
+            if (end < 12 || reader.ReadUInt32() != 0x50424557) // WEBP
+                return 0;
+
+            int frames = 0;
+            while (stream.Position <= end - 8)
+            {
+                uint chunk = reader.ReadUInt32();
+                uint size = reader.ReadUInt32();
+                long next = stream.Position + size + (size & 1);
+                if (next > end)
+                    break;
+
+                if (chunk == 0x464D4E41) // ANMF
+                    frames++;
+
+                stream.Position = next;
+            }
+
+            return frames;
+        }
+
+        /// <summary>Obre el codificador WebP de Windows si està disponible.</summary>
+        /// <returns>Codificador WIC o <see langword="null"/> si Windows no el pot crear.</returns>
+        private static BitmapEncoder? CreateWebpEncoder()
+        {
+            BitmapEncoder encoder = BitmapEncoder.Create(WebpContainerFormat);
+            try
+            {
+                // La consulta de les dades força WPF a carregar el còdec del sistema.
+                return encoder.CodecInfo is not null ? encoder : null;
+            }
+            catch (Exception ex) when (ex is NotSupportedException or COMException)
+            {
+                return null;
+            }
+        }
 
         /// <summary>Crea el codificador que correspon a l’extensió del fitxer.</summary>
         /// <param name="path">Camí de sortida que determina el format.</param>
@@ -61,6 +125,7 @@ namespace ImageResizer
             ".tiff" or ".tif" => new TiffBitmapEncoder { Compression = TiffCompressOption.Zip },
             ".gif" => new GifBitmapEncoder(),
             ".jxr" or ".wdp" => new WmpBitmapEncoder { Lossless = true },
+            ".webp" => CreateWebpEncoder(),
             _ => null
         };
 
@@ -258,13 +323,20 @@ namespace ImageResizer
         public static (BitmapSource Image, ImageDetails Details) Load(string path)
         {
             using FileStream stream = File.OpenRead(path);
+            int webpFrames = 0;
+            if (string.Equals(Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase))
+            {
+                webpFrames = CountWebpFrames(stream);
+                stream.Position = 0;
+            }
+
             BitmapDecoder decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
             BitmapFrame frame = decoder.Frames[0];
             BitmapMetadata? metadata = ReadMetadata(frame);
             string? taken = ReadTaken(metadata);
             bool hasProfile = frame.ColorContexts?.Count > 0;
             ImageDetails details = new ImageDetails(decoder.CodecInfo?.FriendlyName ?? Path.GetExtension(path).ToUpperInvariant(),
-                frame.Format.ToString(), frame.PixelWidth, frame.PixelHeight, frame.DpiX, frame.DpiY, decoder.Frames.Count, taken, hasProfile);
+                frame.Format.ToString(), frame.PixelWidth, frame.PixelHeight, frame.DpiX, frame.DpiY, Math.Max(decoder.Frames.Count, webpFrames), taken, hasProfile);
 
             BitmapSource bitmap = frame;
             if (hasProfile)
@@ -308,7 +380,10 @@ namespace ImageResizer
         /// <remarks>La imatge s’escriu en un fitxer temporal abans de substituir la destinació. L’exportació genera un fotograma sense les metadades d’origen.</remarks>
         public static void Save(BitmapSource image, string path)
         {
-            BitmapEncoder encoder = Encoder(path) ?? throw new NotSupportedException("Tria un format de desament compatible.");
+            BitmapEncoder encoder = Encoder(path) ?? throw new NotSupportedException(
+                string.Equals(Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase)
+                    ? "El Windows no té cap codificador WebP compatible."
+                    : "Tria un format de desament compatible.");
             BitmapSource output = encoder is JpegBitmapEncoder or BmpBitmapEncoder ? Flatten(image) : image;
             encoder.Frames.Add(BitmapFrame.Create(output, null, null, null));
             string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;

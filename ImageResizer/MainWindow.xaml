@@ -31,7 +31,9 @@
         <Border Background="{StaticResource Panel}" BorderBrush="#3C3347" BorderThickness="0,0,0,1">
             <DockPanel Margin="18,0" LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="Explorador" Click="ExplorerClick" ToolTip="Configura l’obertura des del menú contextual del Windows" Margin="0,0,12,0"/>
+                    <Button Click="ExplorerClick" ToolTip="Configura l’obertura des del menú contextual del Windows" AutomationProperties.Name="Explorador" Margin="0,0,12,0" Padding="10,6">
+                        <Image Source="pack://application:,,,/ImageResizer;component/Assets/Gear.ico" Width="16" Height="16" Stretch="Uniform"/>
+                    </Button>
                     <Button Content="Desa com…" Command="SaveAs" Margin="0,0,8,0"/>
                     <Button Content="Desa" Command="Save" Style="{StaticResource Primary}" ToolTip="Sobreescriu el fitxer actual (Ctrl+S)"/>
                 </StackPanel>
@@ -134,7 +136,7 @@
                                 </Grid>
                                 <CheckBox x:Name="KeepAspect" Content="Mantén la relació d’aspecte" IsChecked="True"
                                           Checked="KeepAspectChanged" Unchecked="KeepAspectChanged" Margin="0,14,0,8"/>
-                                <TextBlock Style="{StaticResource Caption}" Text="Amb la proporció fixada, les mides predefinides són els límits d’un rectangle." Margin="0,6,0,14"/>
+                                <TextBlock Style="{StaticResource Caption}" Text="Amb la proporció fixada, es conserva l’amplada de la mida predefinida i es recalcula l’alçada." Margin="0,6,0,14"/>
                                 <Button Content="Aplica la mida" Style="{StaticResource Primary}" Click="ApplyResizeClick"/>
                             </StackPanel>
 
