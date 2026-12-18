@@ -197,7 +197,7 @@ namespace ImageResizer
                     }
                 }
 
-            return hit.Item1 == DragMode.None && frame.Contains(point) ? (DragMode.Pan, 0, 0) : hit;
+            return hit.None == DragMode.None && frame.Contains(point) ? (DragMode.Pan, 0, 0) : hit;
         }
 
         /// <summary>Desplaça la imatge mantenint visible el marc del retall.</summary>
@@ -206,7 +206,7 @@ namespace ImageResizer
         private void PositionImage(Point origin, Rect frame)
         {
             Rect bounds = frame.IsEmpty ? Viewport : frame;
-            Point bounded = new Point(
+            Point bounded = new(
                 ClampOrigin(origin.X, bounds.Left, bounds.Right, width * scale),
                 ClampOrigin(origin.Y, bounds.Top, bounds.Bottom, height * scale));
             pan += bounded - Origin;
@@ -251,7 +251,7 @@ namespace ImageResizer
             Point fixedHandle = dragOrigin + (Vector)anchor * dragScale;
             double left = Clamp(fixedHandle.X + (Crop.X - anchor.X) * scale, bounds.Left, bounds.Right - w * scale);
             double top = Clamp(fixedHandle.Y + (Crop.Y - anchor.Y) * scale, bounds.Top, bounds.Bottom - h * scale);
-            Point origin = new Point(left - Crop.X * scale, top - Crop.Y * scale);
+            Point origin = new(left - Crop.X * scale, top - Crop.Y * scale);
             pan += origin - Origin;
         }
 
@@ -349,10 +349,10 @@ namespace ImageResizer
             }
             else if (e.ChangedButton == MouseButton.Left && CropVisible)
             {
-                (DragMode Mode, int X, int Y) hit = HitTestCrop(p);
-                dragMode = hit.Mode;
-                edgeX = hit.X;
-                edgeY = hit.Y;
+                (DragMode Mode, int X, int Y) = HitTestCrop(p);
+                dragMode = Mode;
+                edgeX = X;
+                edgeY = Y;
             }
 
             if (dragMode != DragMode.None)
@@ -392,13 +392,13 @@ namespace ImageResizer
             }
             else if (image is not null && CropVisible)
             {
-                (DragMode Mode, int X, int Y) hit = HitTestCrop(p);
-                Cursor = hit.Mode switch
+                (DragMode Mode, int X, int Y) = HitTestCrop(p);
+                Cursor = Mode switch
                 {
                     DragMode.Pan => Cursors.Hand,
-                    DragMode.Resize when hit.X == 0 => Cursors.SizeNS,
-                    DragMode.Resize when hit.Y == 0 => Cursors.SizeWE,
-                    DragMode.Resize when hit.X == hit.Y => Cursors.SizeNWSE,
+                    DragMode.Resize when X == 0 => Cursors.SizeNS,
+                    DragMode.Resize when Y == 0 => Cursors.SizeWE,
+                    DragMode.Resize when X == Y => Cursors.SizeNWSE,
                     DragMode.Resize => Cursors.SizeNESW,
                     _ => Cursors.Arrow
                 };
@@ -441,7 +441,7 @@ namespace ImageResizer
             if (image is null)
                 return;
 
-            Rect imageRect = new Rect(Origin, new Size(width * scale, height * scale));
+            Rect imageRect = new(Origin, new Size(width * scale, height * scale));
             dc.PushClip(new RectangleGeometry(imageRect));
             if (Angle != 0)
             {
@@ -482,7 +482,7 @@ namespace ImageResizer
                 }
 
             Int32Rect pixels = PixelCrop();
-            FormattedText label = new FormattedText($"{pixels.Width} × {pixels.Height} px", CultureInfo.CurrentCulture,
+            FormattedText label = new($"{pixels.Width} × {pixels.Height} px", CultureInfo.CurrentCulture,
                 FlowDirection.LeftToRight, new Typeface("Segoe UI"), 12, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
             if (frame.Width > label.Width + 22 && frame.Height > 40)
             {

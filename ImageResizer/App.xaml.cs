@@ -13,7 +13,7 @@ namespace ImageResizer
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
-            MainWindow window = new MainWindow();
+            MainWindow window = new();
             MainWindow = window;
             window.Show();
             if (e.Args.Length > 0)

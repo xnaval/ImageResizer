@@ -17,4 +17,6 @@ La solució es treballa amb Visual Studio 2022 i .NET Framework 4.8.1.
   - #region Private Methods
   - #region Public Properties
   - #region Public Methods
+- Evita que els paràmetres dels constructors tinguin el mateix nom que variables locals o propietats. En cas de coincidència fes que el nom del paràmetre comenci per "p" minúscula seguit del nom proposat començant amb majúscula. Per exemple si una classe té una variable que es diu "format" i en el constructor volem passar-hi el paràmetre "format", farem que el paràmetre es digui "pFormat".
+
  

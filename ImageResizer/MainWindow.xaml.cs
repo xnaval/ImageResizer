@@ -46,7 +46,7 @@ namespace ImageResizer
         private string? path;
         private BitmapSource? previewBase;
         private CancellationTokenSource? previewCancellation;
-        private bool ready;
+        private readonly bool ready;
         private bool resizePending;
         private BitmapSource? saved;
         private bool updating;
@@ -471,7 +471,7 @@ namespace ImageResizer
         private void OpenClick(object sender, RoutedEventArgs e)
         {
             string patterns = string.Join(";", ImageOperations.Extensions.Split(';').Select(extension => "*" + extension));
-            OpenFileDialog dialog = new OpenFileDialog { Filter = $"Imatges|{patterns}|Tots els fitxers|*.*", CheckFileExists = true };
+            OpenFileDialog dialog = new() { Filter = $"Imatges|{patterns}|Tots els fitxers|*.*", CheckFileExists = true };
             if (dialog.ShowDialog(this) == true)
                 OpenPath(dialog.FileName);
         }
@@ -545,7 +545,7 @@ namespace ImageResizer
 
             BitmapSource full = current;
             Adjustments settings = Settings;
-            using CancellationTokenSource cancellation = new CancellationTokenSource();
+            using CancellationTokenSource cancellation = new();
             previewCancellation = cancellation;
             try
             {
@@ -619,23 +619,16 @@ namespace ImageResizer
 
             bool canOverwrite = fileFrames == 1 && ImageOperations.CanEncode(path);
             string destination = path;
+            ImageSaveOptions? options = null;
             if (asCopy || !canOverwrite)
             {
-                SaveFileDialog dialog = new SaveFileDialog
-                {
-                    Filter = ImageOperations.SaveFilter,
-                    DefaultExt = ".png",
-                    AddExtension = true,
-                    InitialDirectory = Path.GetDirectoryName(path),
-                    FileName = Path.GetFileNameWithoutExtension(path) + " - editada",
-                    OverwritePrompt = true,
-                    Title = fileFrames > 1 ? "Desa el primer fotograma com a imatge" : "Desa la imatge com a"
-                };
-
-                if (dialog.ShowDialog(this) != true)
+                (string Path, ImageSaveOptions? Options)? selection = null;
+                string title = fileFrames > 1 ? "Desa el primer fotograma com a imatge" : "Desa la imatge com a";
+                if (!Run(() => selection = ImageSaveDialog.Show(this, path, title), "No s’ha pogut obrir el diàleg de desament.")
+                    || !selection.HasValue)
                     return false;
 
-                destination = dialog.FileName;
+                (destination, options) = selection.Value;
                 if (!canOverwrite && string.Equals(Path.GetFullPath(destination), path, StringComparison.OrdinalIgnoreCase))
                 {
                     MessageBox.Show(this, "Tria un fitxer diferent per conservar el fitxer original.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
@@ -658,7 +651,7 @@ namespace ImageResizer
 
             return Run(() =>
             {
-                ImageOperations.Save(current!, destination);
+                ImageOperations.Save(current!, destination, options);
                 path = destination;
                 saved = current;
                 fileFrames = 1;
@@ -781,7 +774,7 @@ namespace ImageResizer
             if (path is null || current is null || originalDetails is null)
                 return;
 
-            FileInfo file = new FileInfo(path);
+            FileInfo file = new(path);
             string properties;
             try
             {

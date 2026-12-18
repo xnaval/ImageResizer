@@ -46,7 +46,7 @@ namespace ImageResizer
         #region Private Constant/Read-Only Fields
 
         private const string NativeSaveFilter = "PNG (*.png)|*.png|JPEG (*.jpg)|*.jpg|BMP (*.bmp)|*.bmp|TIFF (*.tiff)|*.tiff|GIF (*.gif)|*.gif|JPEG XR (*.jxr)|*.jxr";
-        private static readonly Guid WebpContainerFormat = new Guid("E094B0E2-67F2-45B3-B0EA-115337CA7CF3");
+        private static readonly Guid WebpContainerFormat = new("E094B0E2-67F2-45B3-B0EA-115337CA7CF3");
 
         #endregion Private Constant/Read-Only Fields
 
@@ -72,7 +72,7 @@ namespace ImageResizer
         /// <remarks>Permet detectar animacions encara que el descodificador només exposi el primer fotograma.</remarks>
         private static int CountWebpFrames(Stream stream)
         {
-            using BinaryReader reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
+            using BinaryReader reader = new(stream, Encoding.ASCII, leaveOpen: true);
             if (stream.Length < 12 || reader.ReadUInt32() != 0x46464952) // RIFF
                 return 0;
 
@@ -116,14 +116,17 @@ namespace ImageResizer
 
         /// <summary>Crea el codificador que correspon a l’extensió del fitxer.</summary>
         /// <param name="path">Camí de sortida que determina el format.</param>
+        /// <param name="options">Valors seleccionats al diàleg o <see langword="null"/> per usar els valors per defecte.</param>
         /// <returns>Codificador configurat per al format o <see langword="null"/> si l’extensió no és compatible.</returns>
-        private static BitmapEncoder? Encoder(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+        private static BitmapEncoder? Encoder(string path, ImageSaveOptions? options = null) => Path.GetExtension(path).ToLowerInvariant() switch
         {
-            ".png" => new PngBitmapEncoder(),
-            ".jpg" or ".jpeg" or ".jpe" or ".jfif" => new JpegBitmapEncoder { QualityLevel = 95 },
+            ".png" => new PngBitmapEncoder { Interlace = options?.PngInterlace ?? PngInterlaceOption.Default },
+            ".jpg" or ".jpeg" or ".jpe" or ".jfif" => new JpegBitmapEncoder { QualityLevel = options?.JpegQuality ?? 95 },
             ".bmp" or ".dib" => new BmpBitmapEncoder(),
-            ".tiff" or ".tif" => new TiffBitmapEncoder { Compression = TiffCompressOption.Zip },
+            ".tiff" or ".tif" => new TiffBitmapEncoder { Compression = options?.TiffCompression ?? TiffCompressOption.Zip },
             ".gif" => new GifBitmapEncoder(),
+            ".jxr" or ".wdp" when options is { JpegXrLossless: false } =>
+                new WmpBitmapEncoder { ImageQualityLevel = options.JpegXrQuality / 100f },
             ".jxr" or ".wdp" => new WmpBitmapEncoder { Lossless = true },
             ".webp" => CreateWebpEncoder(),
             _ => null
@@ -134,17 +137,17 @@ namespace ImageResizer
         /// <returns>Imatge opaca en format BGR de 24 bits, amb la resolució original.</returns>
         private static BitmapSource Flatten(BitmapSource image)
         {
-            DrawingVisual visual = new DrawingVisual();
-            Rect rect = new Rect(0, 0, image.PixelWidth, image.PixelHeight);
+            DrawingVisual visual = new();
+            Rect rect = new(0, 0, image.PixelWidth, image.PixelHeight);
             using (DrawingContext dc = visual.RenderOpen())
             {
                 dc.DrawRectangle(Brushes.White, null, rect);
                 dc.DrawImage(image, rect);
             }
 
-            RenderTargetBitmap background = new RenderTargetBitmap(image.PixelWidth, image.PixelHeight, 96, 96, PixelFormats.Pbgra32);
+            RenderTargetBitmap background = new(image.PixelWidth, image.PixelHeight, 96, 96, PixelFormats.Pbgra32);
             background.Render(visual);
-            FormatConvertedBitmap opaque = new FormatConvertedBitmap(background, PixelFormats.Bgr24, null, 0);
+            FormatConvertedBitmap opaque = new(background, PixelFormats.Bgr24, null, 0);
             return WithDpi(opaque, image.DpiX, image.DpiY);
         }
 
@@ -242,7 +245,7 @@ namespace ImageResizer
             if (settings.IsNeutral)
                 return source;
 
-            FormatConvertedBitmap bgra = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+            FormatConvertedBitmap bgra = new(source, PixelFormats.Bgra32, null, 0);
             int width = source.PixelWidth;
             int height = source.PixelHeight;
             int stride = checked(width * 4);
@@ -301,7 +304,7 @@ namespace ImageResizer
             double width = source.PixelWidth;
             double height = source.PixelHeight;
             double fill = StraightenScale(width, height, angle);
-            DrawingVisual visual = new DrawingVisual();
+            DrawingVisual visual = new();
             RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
             using (DrawingContext dc = visual.RenderOpen())
             {
@@ -311,10 +314,22 @@ namespace ImageResizer
                 dc.DrawImage(source, new Rect(0, 0, width, height));
             }
 
-            RenderTargetBitmap target = new RenderTargetBitmap(rect.Width, rect.Height, 96, 96, PixelFormats.Pbgra32);
+            RenderTargetBitmap target = new(rect.Width, rect.Height, 96, 96, PixelFormats.Pbgra32);
             target.Render(visual);
             return WithDpi(target, source.DpiX, source.DpiY);
         }
+
+        /// <summary>Identifica els formats que ofereixen opcions de codificació.</summary>
+        /// <param name="path">Camí o extensió que determina el format.</param>
+        /// <returns>Format configurable o <see langword="null"/> si no té opcions.</returns>
+        public static ConfigurableImageFormat? GetConfigurableFormat(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" or ".jpe" or ".jfif" => ConfigurableImageFormat.Jpeg,
+            ".jxr" or ".wdp" => ConfigurableImageFormat.JpegXr,
+            ".png" => ConfigurableImageFormat.Png,
+            ".tiff" or ".tif" => ConfigurableImageFormat.Tiff,
+            _ => null
+        };
 
         /// <summary>Carrega el primer fotograma o pàgina d’un fitxer d’imatge.</summary>
         /// <param name="path">Camí del fitxer d’entrada.</param>
@@ -335,7 +350,7 @@ namespace ImageResizer
             BitmapMetadata? metadata = ReadMetadata(frame);
             string? taken = ReadTaken(metadata);
             bool hasProfile = frame.ColorContexts?.Count > 0;
-            ImageDetails details = new ImageDetails(decoder.CodecInfo?.FriendlyName ?? Path.GetExtension(path).ToUpperInvariant(),
+            ImageDetails details = new(decoder.CodecInfo?.FriendlyName ?? Path.GetExtension(path).ToUpperInvariant(),
                 frame.Format.ToString(), frame.PixelWidth, frame.PixelHeight, frame.DpiX, frame.DpiY, Math.Max(decoder.Frames.Count, webpFrames), taken, hasProfile);
 
             BitmapSource bitmap = frame;
@@ -364,12 +379,12 @@ namespace ImageResizer
             if (source.PixelWidth == width && source.PixelHeight == height)
                 return source;
 
-            DrawingVisual visual = new DrawingVisual();
+            DrawingVisual visual = new();
             RenderOptions.SetBitmapScalingMode(visual, BitmapScalingMode.HighQuality);
             using (DrawingContext dc = visual.RenderOpen())
                 dc.DrawImage(source, new Rect(0, 0, width, height));
 
-            RenderTargetBitmap target = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            RenderTargetBitmap target = new(width, height, 96, 96, PixelFormats.Pbgra32);
             target.Render(visual);
             return WithDpi(target, source.DpiX, source.DpiY);
         }
@@ -377,10 +392,11 @@ namespace ImageResizer
         /// <summary>Codifica i desa la imatge en el format corresponent a l’extensió de destinació.</summary>
         /// <param name="image">Imatge que s’ha de desar.</param>
         /// <param name="path">Camí del fitxer de sortida.</param>
+        /// <param name="options">Valors de codificació o <see langword="null"/> per usar els valors per defecte.</param>
         /// <remarks>La imatge s’escriu en un fitxer temporal abans de substituir la destinació. L’exportació genera un fotograma sense les metadades d’origen.</remarks>
-        public static void Save(BitmapSource image, string path)
+        public static void Save(BitmapSource image, string path, ImageSaveOptions? options = null)
         {
-            BitmapEncoder encoder = Encoder(path) ?? throw new NotSupportedException(
+            BitmapEncoder encoder = Encoder(path, options) ?? throw new NotSupportedException(
                 string.Equals(Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase)
                     ? "El Windows no té cap codificador WebP compatible."
                     : "Tria un format de desament compatible.");
@@ -390,7 +406,7 @@ namespace ImageResizer
             string temporary = Path.Combine(directory, $".llenc-{Guid.NewGuid():N}.tmp");
             try
             {
-                using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     encoder.Save(stream);
                     stream.Flush(flushToDisk: true);
