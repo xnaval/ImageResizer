@@ -21,7 +21,13 @@ namespace ImageResizer
         {
             this.format = pFormat;
             InitializeComponent();
-            Title = $"Opcions de {(pFormat == ConfigurableImageFormat.JpegXr ? "JPEG XR" : pFormat.ToString().ToUpperInvariant())}";
+            string label = pFormat switch
+            {
+                ConfigurableImageFormat.JpegXr => "JPEG XR",
+                ConfigurableImageFormat.Webp => "WebP",
+                _ => pFormat.ToString().ToUpperInvariant()
+            };
+            Title = $"Opcions de {label}";
             switch (pFormat)
             {
                 case ConfigurableImageFormat.Jpeg:
@@ -29,11 +35,13 @@ namespace ImageResizer
                     Quality.Value = options.JpegQuality;
                     break;
                 case ConfigurableImageFormat.JpegXr:
+                case ConfigurableImageFormat.Webp:
+                    bool webp = pFormat == ConfigurableImageFormat.Webp;
                     QualityPanel.Visibility = Visibility.Visible;
                     Lossless.Visibility = Visibility.Visible;
-                    Lossless.IsChecked = options.JpegXrLossless;
-                    Quality.Value = options.JpegXrQuality;
-                    Quality.IsEnabled = !options.JpegXrLossless;
+                    Lossless.IsChecked = webp ? options.WebpLossless : options.JpegXrLossless;
+                    Quality.Value = webp ? options.WebpQuality : options.JpegXrQuality;
+                    Quality.IsEnabled = Lossless.IsChecked != true;
                     Lossless.Checked += (_, _) => Quality.IsEnabled = false;
                     Lossless.Unchecked += (_, _) => Quality.IsEnabled = true;
                     break;
@@ -81,6 +89,8 @@ namespace ImageResizer
                 2 => TiffCompressOption.None,
                 _ => TiffCompressOption.Zip
             }),
+            ConfigurableImageFormat.Webp => new ImageSaveOptions(WebpLossless: Lossless.IsChecked == true,
+                WebpQuality: (int)Quality.Value),
             _ => new ImageSaveOptions()
         };
 

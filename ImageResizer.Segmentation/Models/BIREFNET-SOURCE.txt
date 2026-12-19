@@ -1,0 +1,11 @@
+BiRefNet Lite a 512 × 512 píxels (ONNX FP32)
+
+Model original de Peng Zheng i col·laboradors (llicència MIT)
+https://huggingface.co/ZhengPeng7/BiRefNet_lite
+https://github.com/ZhengPeng7/BiRefNet
+
+Exportació ONNX de Studio Ludens (llicència MIT), distribuïda sense modificacions
+https://huggingface.co/studioludens/birefnet-lite-512/tree/4a3c40c/onnx
+
+SHA-256
+1cb0fb360dadd15af77c639085d77a9df67db0c64315560c3de005f676345ac2

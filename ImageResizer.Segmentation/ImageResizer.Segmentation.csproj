@@ -1,0 +1,64 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Platforms>AnyCPU;x64</Platforms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>3.5.0</Version>
+    <DetailedModelDirectory>$(MSBuildProjectDirectory)\obj\Models</DetailedModelDirectory>
+    <DetailedModelFile>$(DetailedModelDirectory)\birefnet-lite-512.onnx</DetailedModelFile>
+    <DetailedModelHash>1CB0FB360DADD15AF77C639085D77A9DF67DB0C64315560C3DE005F676345AC2</DetailedModelHash>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" GeneratePathProperty="true" />
+    <Compile Include="..\ImageResizer\SegmentationModel.cs" Link="SegmentationModel.cs" />
+    <Compile Include="..\ImageResizer\InpaintingModel.cs" Link="InpaintingModel.cs" />
+    <None Update="Models\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Models\*.onnx" ExcludeFromSingleFile="true" />
+    <None Include="$(DetailedModelFile)" Link="Models\birefnet-lite-512.onnx" CopyToPublishDirectory="PreserveNewest"
+          ExcludeFromSingleFile="true" Condition="'$(IncludeDetailedModel)' == 'true'" />
+    <None Include="$(PkgMicrosoft_ML_OnnxRuntime)\LICENSE" Link="Licenses\ONNXRuntime-LICENSE.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgMicrosoft_ML_OnnxRuntime)\ThirdPartyNotices.txt" Link="Licenses\ONNXRuntime-ThirdPartyNotices.txt"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IncludeInpaintingModels)' == 'true'">
+    <InpaintingWeights Include="$(DetailedModelDirectory)\migan.onnx">
+      <Url>https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx</Url>
+      <Hash>6F1F3530A1A2324B19752018CE756088B07973CDA8D7D890034ACE5C8A48C40B</Hash>
+    </InpaintingWeights>
+    <InpaintingWeights Include="$(DetailedModelDirectory)\lama.onnx">
+      <Url>https://huggingface.co/opencv/inpainting_lama/resolve/aee6d22/inpainting_lama_2025jan.onnx</Url>
+      <Hash>7DF918AC3921D3DAF0AAE1D219776CF0DC4E4935F035AF81841B40ADCF74FDF2</Hash>
+    </InpaintingWeights>
+    <None Include="@(InpaintingWeights)" Link="Models\%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest"
+          ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="PrepareDetailedModel" BeforeTargets="PrepareForPublish" Condition="'$(IncludeDetailedModel)' == 'true'">
+    <MakeDir Directories="$(DetailedModelDirectory)" />
+    <Exec Condition="!Exists('$(DetailedModelFile)')"
+          Command="curl.exe --fail --location --retry 2 --silent --show-error --max-time 180 &quot;https://huggingface.co/studioludens/birefnet-lite-512/resolve/4a3c40c/onnx/model.onnx&quot; --output &quot;$(DetailedModelFile).download&quot;" />
+    <VerifyFileHash File="$(DetailedModelFile).download" Hash="$(DetailedModelHash)"
+                    Condition="!Exists('$(DetailedModelFile)')" />
+    <Move SourceFiles="$(DetailedModelFile).download" DestinationFiles="$(DetailedModelFile)"
+          Condition="!Exists('$(DetailedModelFile)')" />
+    <VerifyFileHash File="$(DetailedModelFile)" Hash="$(DetailedModelHash)" />
+  </Target>
+  <Target Name="PrepareInpaintingModels" BeforeTargets="PrepareForPublish" Condition="'$(IncludeInpaintingModels)' == 'true'"
+          Outputs="%(InpaintingWeights.Identity)">
+    <MakeDir Directories="$(DetailedModelDirectory)" />
+    <Exec Condition="!Exists('%(InpaintingWeights.Identity)')"
+          Command="curl.exe --fail --location --retry 2 --silent --show-error --max-time 180 &quot;%(InpaintingWeights.Url)&quot; --output &quot;%(InpaintingWeights.Identity).download&quot;" />
+    <VerifyFileHash File="%(InpaintingWeights.Identity).download" Hash="%(InpaintingWeights.Hash)"
+                    Condition="!Exists('%(InpaintingWeights.Identity)')" />
+    <Move SourceFiles="%(InpaintingWeights.Identity).download" DestinationFiles="%(InpaintingWeights.Identity)"
+          Condition="!Exists('%(InpaintingWeights.Identity)')" />
+    <VerifyFileHash File="%(InpaintingWeights.Identity)" Hash="%(InpaintingWeights.Hash)" />
+  </Target>
+  <Target Name="PrepareInstallerPayload" AfterTargets="Build"
+          Condition="'$(BuildingInsideVisualStudio)' == 'true' and '$(Configuration)|$(Platform)' == 'Release|x64'">
+    <Exec Command="&quot;$(MSBuildProjectDirectory)\..\ImageResizer.Installer\PreparePayload.cmd&quot;" />
+  </Target>
+</Project>

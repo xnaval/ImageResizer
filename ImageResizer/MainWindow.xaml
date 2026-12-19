@@ -6,7 +6,7 @@
         Icon="pack://application:,,,/ImageResizer;component/Assets/Llenc.ico"
         WindowStartupLocation="CenterScreen" Background="#15121B" Foreground="{StaticResource Ink}"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
-        AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop" Closing="OnClosing">
+        AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop" Closing="OnClosing" Loaded="MainWindowLoaded">
     <Window.Resources>
         <BitmapImage x:Key="ColorPaletteIcon" UriSource="pack://application:,,,/ImageResizer;component/Assets/ColorPalette.ico"/>
         <BitmapImage x:Key="EyedropperIcon" UriSource="pack://application:,,,/ImageResizer;component/Assets/Eyedropper.ico"/>
@@ -126,6 +126,14 @@
                                 <Slider x:Name="Tint" Minimum="-100" Maximum="100" ValueChanged="AdjustmentChanged" AutomationProperties.Name="Tint"/>
                                 <Button Content="Aplica els ajustos" Style="{StaticResource Primary}" Click="ApplyAdjustClick" Margin="0,12,0,0"/>
                                 <Button Content="Reinicia els ajustos" Click="ClearAdjustClick" Margin="0,8,0,0"/>
+                                <TextBlock Text="Fons de la foto" FontWeight="SemiBold" Margin="0,20,0,8"/>
+                                <TextBlock x:Name="BackgroundStatus" Text="Comprovant el model local…"
+                                           Style="{StaticResource Caption}" Margin="0,0,0,8"/>
+                                <StackPanel x:Name="BackgroundEffectsPanel" IsEnabled="False">
+                                    <Button x:Name="BlurBackgroundButton" Content="Desenfoca el fons…" Click="EditBackgroundClick" Margin="0,0,0,5"/>
+                                    <Button x:Name="RemoveBackgroundButton" Content="Fes transparent el fons…" Click="EditBackgroundClick" Margin="0,0,0,5"/>
+                                    <Button Content="Pinta el fons…" Click="EditBackgroundClick"/>
+                                </StackPanel>
                             </StackPanel>
 
                             <StackPanel x:Name="ResizePanel" Visibility="Collapsed">
@@ -169,9 +177,14 @@
                                 </Border>
                                 <CheckBox x:Name="WebUpscale" Content="Amplia fins a 1.000 px" Visibility="Collapsed"
                                           Checked="WebUpscaleChanged" Unchecked="WebUpscaleChanged" Margin="0,0,0,12"/>
-                                <CheckBox Content="Omet les metadades" AutomationProperties.Name="Omet les metadades de la còpia JPEG"
+                                <Label Content="_Format de sortida" Target="{Binding ElementName=WebFormat}" Foreground="{StaticResource Ink}" Padding="0,0,0,5"/>
+                                <ComboBox x:Name="WebFormat" SelectedIndex="0" SelectionChanged="WebFormatChanged" Padding="8,5" Margin="0,0,0,12">
+                                    <ComboBoxItem Content="JPEG"/>
+                                    <ComboBoxItem x:Name="WebFormatWebpOption" Content="WebP" IsEnabled="False"/>
+                                </ComboBox>
+                                <CheckBox x:Name="WebOmitMetadata" Content="Omet les metadades" AutomationProperties.Name="Omet les metadades de la còpia"
                                           IsChecked="{Binding IsChecked, ElementName=OmitMetadata, Mode=TwoWay}" Margin="0,0,0,12"/>
-                                <Button x:Name="WebExportButton" Content="Desa una còpia JPEG…" Style="{StaticResource Primary}" Click="WebExportClick"/>
+                                <Button x:Name="WebExportButton" Content="Desa una còpia…" Style="{StaticResource Primary}" Click="WebExportClick"/>
                                 <TextBlock x:Name="WebExportStatus" Style="{StaticResource Caption}" Margin="0,10,0,0"
                                            Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
@@ -214,7 +227,7 @@
                                 <CheckBox x:Name="CoverData" Content="Edita una zona" Checked="CoverDataChanged"
                                           Unchecked="CoverDataChanged" Margin="0,0,0,7"/>
                                 <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,10"
-                                           Text="Arrossega sobre la foto per marcar la zona. En deixar anar el ratolí, es tanca el contorn i s’aplica l’efecte."/>
+                                           Text="Arrossega sobre la foto per marcar la zona. El contorn es tanca en deixar anar el ratolí."/>
                                 <Label Padding="0,0,0,5" Content="Forma de la selecció" Foreground="{StaticResource Ink}" Target="{Binding ElementName=RepairShapeSelector}"/>
                                 <ComboBox x:Name="RepairShapeSelector" SelectedIndex="0" SelectionChanged="RepairShapeChanged"
                                           Padding="8,5" Margin="0,0,0,10">
@@ -228,6 +241,8 @@
                                     <ComboBoxItem Content="Color opac"/>
                                     <ComboBoxItem x:Name="RepairPixelateOption" Content="Pixelat"/>
                                     <ComboBoxItem x:Name="RepairBlurOption" Content="Desenfocament"/>
+                                    <ComboBoxItem x:Name="RepairEraseOption" Content="Elimina l’objecte…" IsEnabled="False"
+                                                  ToolTipService.ShowOnDisabled="True" ToolTip="Requereix un model local de reconstrucció."/>
                                 </ComboBox>
                                 <StackPanel x:Name="RepairColorControls">
                                     <Label Padding="0,0,0,5" Content="Color de la zona" Foreground="{StaticResource Ink}" Target="{Binding ElementName=CoverColor}"/>
@@ -260,6 +275,8 @@
                                 </StackPanel>
                                 <TextBlock x:Name="RepairObscureHint" Style="{StaticResource Caption}" Visibility="Collapsed" Margin="0,0,0,20"
                                            Text="Per tapar completament dades personals, tria Color opac."/>
+                                <TextBlock x:Name="RepairEraseHint" Style="{StaticResource Caption}" Visibility="Collapsed" Margin="0,0,0,20"
+                                           Text="Envolta l’objecte sencer. Podràs triar el model i revisar la reconstrucció abans d’aplicar-la."/>
                                 <TextBlock Text="Fons llis" FontWeight="SemiBold" Margin="0,0,0,7"/>
                                 <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,10"
                                            Text="Afegeix un marge de color per obtenir una imatge 16:9 amb tota la foto a dins."/>

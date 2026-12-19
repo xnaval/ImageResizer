@@ -47,6 +47,7 @@ namespace ImageResizer
         private readonly DispatcherTimer previewTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
 
         private readonly Stack<BitmapSource> redo = new();
+        private readonly InpaintingModel[] repairModels = ObjectRemoval.GetAvailableModels();
 
         /// <summary>Estils disponibles i valors que s’apliquen al 100 % d’intensitat.</summary>
         private static readonly (string Label, Adjustments Settings)[] StylePresets =
@@ -68,6 +69,7 @@ namespace ImageResizer
         #region Private Fields
 
         private int activeTool;
+        private SegmentationModel[] backgroundModels = [];
         private BitmapSource? current;
         private int fileFrames = 1;
         private BitmapSource? original;
@@ -141,6 +143,7 @@ namespace ImageResizer
             Aspects.SelectedIndex = 0;
             SizePresets.SelectedIndex = 0;
             CanvasView.RedactionSelected += CoverArea;
+            RepairEraseOption.IsEnabled = repairModels.Length > 0;
             CanvasView.ViewChanged += (_, _) => UpdateStatus();
             previewTimer.Tick += RenderPreview;
             ready = true;
@@ -197,6 +200,10 @@ namespace ImageResizer
             : new Adjustments(Brightness.Value, Contrast.Value, Saturation.Value, Warmth.Value, Tint.Value,
                 Highlights.Value, Shadows.Value);
 
+        /// <summary>Indica si el format de la còpia per a la web és WebP.</summary>
+        /// <value><see langword="true"/> quan l’usuari ha triat WebP.</value>
+        private bool WebUsesWebp => WebFormat.SelectedItem == WebFormatWebpOption;
+
         #endregion Private Properties
 
         #region Private Static Methods
@@ -213,7 +220,7 @@ namespace ImageResizer
         /// <returns><see langword="true"/> si és un error que es pot presentar a l’usuari.</returns>
         private static bool IsOperationError(Exception ex) => ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException
                 or InvalidOperationException or FileFormatException or OutOfMemoryException or OverflowException or System.Runtime.InteropServices.COMException
-                or System.Security.SecurityException;
+                or System.Security.SecurityException or System.ComponentModel.Win32Exception or TimeoutException;
 
         /// <summary>Calcula els ajustos de color i llum d’un estil.</summary>
         /// <param name="style">Índex de l’estil triat.</param>
@@ -528,6 +535,18 @@ namespace ImageResizer
                 Run(() => Commit(ImageOperations.ApplyRepairSelection(source, selection,
                     (image, area) => ImageOperations.Blur(image, area, (int)BlurRadius.Value))),
                     "No s’ha pogut desenfocar la zona seleccionada.");
+            else if (RepairEffect.SelectedItem == RepairEraseOption)
+            {
+                if (repairModels.Length == 0)
+                    return;
+
+                Run(() =>
+                {
+                    BackgroundWindow dialog = new(source, selection, repairModels) { Owner = this };
+                    if (dialog.ShowDialog() == true && dialog.Result is BitmapSource reconstructed)
+                        Commit(reconstructed);
+                }, "No s’ha pogut reconstruir la zona seleccionada.");
+            }
             else if (TryReadRepairColor(CoverColor, out Color color))
                 Run(() => Commit(ImageOperations.ApplyRepairSelection(source, selection,
                     (image, area) => ImageOperations.Redact(image, area, color))),
@@ -562,11 +581,37 @@ namespace ImageResizer
             CheckResizeDraft();
         }
 
+        /// <summary>Obre la previsualització del fons i registra l’edició un cop confirmada.</summary>
+        /// <param name="sender">Botó de l’efecte de fons triat.</param>
+        /// <param name="e">Dades del clic.</param>
+        private void EditBackgroundClick(object sender, RoutedEventArgs e)
+        {
+            if (backgroundModels.Length == 0 || current is not BitmapSource source)
+                return;
+
+            BackgroundEffect effect = sender == BlurBackgroundButton ? BackgroundEffect.Blur
+                : sender == RemoveBackgroundButton ? BackgroundEffect.Transparent : BackgroundEffect.Solid;
+            Run(() =>
+            {
+                BitmapSource input = Settings.IsNeutral ? source : ImageOperations.Adjust(source, Settings);
+                BackgroundWindow dialog = new(input, effect, backgroundModels) { Owner = this };
+                if (dialog.ShowDialog() == true && dialog.Result is BitmapSource edited)
+                    Commit(edited);
+            }, "No s’ha pogut editar el fons.");
+        }
+
         /// <summary>Gestiona el clic al botó d'explorador.</summary>
         /// <param name="sender">L’objecte que envia l’esdeveniment.</param>
         /// <param name="e">Arguments de l’esdeveniment.</param>
         private void ExplorerClick(object sender, RoutedEventArgs e)
         {
+            if (ExplorerIntegration.IsRegisteredByInstaller)
+            {
+                MessageBox.Show(this, "La instal·lació de Llenç ja registra les imatges a l’Explorador de Windows.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
             Run(() =>
             {
                 bool installed = ExplorerIntegration.IsInstalled;
@@ -587,7 +632,7 @@ namespace ImageResizer
         /// <param name="e">Dades de l’activació del botó d’encaix.</param>
         private void FitClick(object sender, RoutedEventArgs e) => CanvasView.Fit();
 
-        /// <summary>Calcula l’àrea de la imatge i les dimensions de la còpia JPEG.</summary>
+        /// <summary>Calcula l’àrea de la imatge i les dimensions de la còpia per a la web.</summary>
         /// <returns>Rectangle en píxels de la imatge i dimensions resultants.</returns>
         /// <remarks>Conserva l’amplada del retall si és inferior a la preferida i només amplia si l’usuari ho demana.</remarks>
         private (Int32Rect Crop, int Width, long Height) GetWebExportDimensions()
@@ -637,6 +682,20 @@ namespace ImageResizer
             SizePresets.SelectedIndex = 0;
             widthWasEdited = true;
             resizePending = false;
+        }
+
+        /// <summary>Comprova si es pot carregar el model local després d’obrir la finestra.</summary>
+        /// <param name="sender">Finestra principal.</param>
+        /// <param name="e">Dades de la càrrega.</param>
+        private async void MainWindowLoaded(object sender, RoutedEventArgs e)
+        {
+            Loaded -= MainWindowLoaded;
+            backgroundModels = await BackgroundSegmentation.GetAvailableModelsAsync();
+            bool available = backgroundModels.Length > 0;
+            BackgroundEffectsPanel.IsEnabled = available;
+            BackgroundStatus.Text = available
+                ? "Model local (CPU) · Detecció automàtica del subjecte principal."
+                : "No s’ha pogut carregar el model local. Comprova que el connector de segmentació i el Microsoft Visual C++ Redistributable estiguin disponibles.";
         }
 
         /// <summary>Comprova si es pot tancar la finestra o obrir una altra imatge.</summary>
@@ -899,11 +958,13 @@ namespace ImageResizer
 
             bool pixelate = RepairEffect.SelectedItem == RepairPixelateOption;
             bool blur = RepairEffect.SelectedItem == RepairBlurOption;
-            bool solid = !pixelate && !blur;
+            bool erase = RepairEffect.SelectedItem == RepairEraseOption;
+            bool solid = !pixelate && !blur && !erase;
             RepairColorControls.Visibility = solid ? Visibility.Visible : Visibility.Collapsed;
             RepairPixelateControls.Visibility = pixelate ? Visibility.Visible : Visibility.Collapsed;
             RepairBlurControls.Visibility = blur ? Visibility.Visible : Visibility.Collapsed;
-            RepairObscureHint.Visibility = solid ? Visibility.Collapsed : Visibility.Visible;
+            RepairObscureHint.Visibility = pixelate || blur ? Visibility.Visible : Visibility.Collapsed;
+            RepairEraseHint.Visibility = erase ? Visibility.Visible : Visibility.Collapsed;
             CanvasView.RedactionColor = solid && CoverColorSample.Background is SolidColorBrush brush ? brush.Color : null;
             CanvasView.InvalidateVisual();
         }
@@ -1035,8 +1096,8 @@ namespace ImageResizer
         private void SaveClick(object sender, RoutedEventArgs e) => Save(asCopy: false);
 
         /// <summary>Retalla i redimensiona la còpia per a la web, i la desa a la destinació escollida.</summary>
-        /// <param name="destination">Camí de la còpia JPEG.</param>
-        /// <param name="options">Opcions JPEG o <see langword="null"/> per usar els valors per defecte.</param>
+        /// <param name="destination">Camí de la còpia per a la web.</param>
+        /// <param name="options">Opcions del codificador o <see langword="null"/> per usar els valors per defecte.</param>
         private void SaveWebCopy(string destination, ImageSaveOptions? options)
         {
             string fullPath = Path.GetFullPath(destination);
@@ -1044,8 +1105,11 @@ namespace ImageResizer
                 string.Equals(fullPath, originalPath, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Tria un nom o una carpeta diferent per conservar la imatge original.");
 
-            if (ImageOperations.GetConfigurableFormat(fullPath) != ConfigurableImageFormat.Jpeg)
-                throw new NotSupportedException("Tria un fitxer amb extensió .jpg o .jpeg.");
+            string extension = Path.GetExtension(fullPath).ToLowerInvariant();
+            if (WebUsesWebp ? extension != ".webp" : extension is not (".jpg" or ".jpeg" or ".jpe" or ".jfif"))
+                throw new NotSupportedException(WebUsesWebp
+                    ? "Tria un fitxer amb extensió .webp."
+                    : "Tria un fitxer amb extensió .jpg o .jpeg.");
 
             (Int32Rect crop, int width, long height) = GetWebExportDimensions();
             if (!CanResize(width, height))
@@ -1065,6 +1129,8 @@ namespace ImageResizer
             CropPanel.Visibility = activeTool == CropToolIndex ? Visibility.Visible : Visibility.Collapsed;
             ResizePanel.Visibility = activeTool == ResizeToolIndex ? Visibility.Visible : Visibility.Collapsed;
             WebPanel.Visibility = activeTool == WebToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            if (activeTool == WebToolIndex)
+                WebFormatWebpOption.IsEnabled = ImageOperations.CanEncode(".webp");
             AdjustPanel.Visibility = activeTool == AdjustToolIndex ? Visibility.Visible : Visibility.Collapsed;
             StylePanel.Visibility = activeTool == StyleToolIndex ? Visibility.Visible : Visibility.Collapsed;
             RepairPanel.Visibility = activeTool == RepairToolIndex ? Visibility.Visible : Visibility.Collapsed;
@@ -1243,9 +1309,11 @@ namespace ImageResizer
             bool wholeImage = WebWholeImage.IsChecked == true;
             bool canExport = CanResize(width, height);
 
-            WebSummary.Text = $"JPEG · {width:N0} × {height:N0} px" + (wholeImage ? "" : " · 16:9");
+            string format = WebUsesWebp ? "WebP" : "JPEG";
+            WebSummary.Text = $"{format} · {width:N0} × {height:N0} px" + (wholeImage ? "" : " · 16:9");
             WebUpscale.Visibility = crop.Width < WebMinimumWidth ? Visibility.Visible : Visibility.Collapsed;
             WebExportButton.IsEnabled = canExport;
+            WebOmitMetadata.IsEnabled = !WebUsesWebp;
 
             string notice = "";
             if (!canExport)
@@ -1322,7 +1390,7 @@ namespace ImageResizer
             UpdateStatus();
         }
 
-        /// <summary>Exporta l’enquadrament web en JPEG a una destinació separada.</summary>
+        /// <summary>Exporta l’enquadrament web en el format triat a una destinació separada.</summary>
         /// <param name="sender">Botó que inicia l’exportació.</param>
         /// <param name="e">Dades de l’activació del botó.</param>
         private void WebExportClick(object sender, RoutedEventArgs e)
@@ -1332,13 +1400,23 @@ namespace ImageResizer
 
             (string Path, ImageSaveOptions? Options)? selection = null;
             string suggestedName = Path.GetFileNameWithoutExtension(sourcePath) + "-web";
+            string filter = WebUsesWebp ? "WebP (*.webp)|*.webp" : "JPEG (*.jpg)|*.jpg";
             if (!Run(() => selection = ImageSaveDialog.Show(this, sourcePath, "Desa una còpia per a la web",
-                    suggestedName, "JPEG (*.jpg)|*.jpg"), "No s’ha pogut obrir el diàleg de desament.")
+                    suggestedName, filter), "No s’ha pogut obrir el diàleg de desament.")
                 || !selection.HasValue)
                 return;
 
             (string destination, ImageSaveOptions? options) = selection.Value;
             Run(() => SaveWebCopy(destination, options), "No s’ha pogut desar la còpia per a la web.");
+        }
+
+        /// <summary>Actualitza el resum de publicació amb el nou format de sortida.</summary>
+        /// <param name="sender">Selector del format de publicació.</param>
+        /// <param name="e">Dades del canvi de selecció.</param>
+        private void WebFormatChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (ready && activeTool == WebToolIndex && current is not null)
+                UpdateWebPreview();
         }
 
         /// <summary>Actualitza la mida de sortida segons si es permet ampliar una selecció petita.</summary>

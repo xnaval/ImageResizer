@@ -30,6 +30,19 @@ namespace ImageResizer
             }
         }
 
+        /// <summary>Indica si l’instal·lador ha registrat la còpia actual per a tots els usuaris.</summary>
+        /// <value><see langword="true"/> si l’ordre del registre de l’equip apunta a l’executable actual.</value>
+        public static bool IsRegisteredByInstaller
+        {
+            get
+            {
+                using RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+                using RegistryKey? key = machine.OpenSubKey($@"{Classes}\Applications\{ApplicationName}\shell\open\command");
+                string executable = typeof(ExplorerIntegration).Assembly.Location;
+                return string.Equals(key?.GetValue(null) as string, $"\"{executable}\" \"%1\"", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         #endregion Public Static Properties
 
         #region Private Static Methods

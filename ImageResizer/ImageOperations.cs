@@ -58,6 +58,7 @@ namespace ImageResizer
         #region Private Constant/Read-Only Fields
 
         private const string NativeSaveFilter = "PNG (*.png)|*.png|JPEG (*.jpg)|*.jpg|BMP (*.bmp)|*.bmp|TIFF (*.tiff)|*.tiff|GIF (*.gif)|*.gif|JPEG XR (*.jxr)|*.jxr";
+        private static readonly Lazy<bool> SkiaWebpAvailable = new(ProbeSkiaWebp);
         private static readonly Guid WebpContainerFormat = new("E094B0E2-67F2-45B3-B0EA-115337CA7CF3");
 
         #endregion Private Constant/Read-Only Fields
@@ -71,7 +72,7 @@ namespace ImageResizer
         #region Public Static Properties
 
         /// <summary>Obtén els formats disponibles al diàleg de desament.</summary>
-        /// <value>Filtre amb WebP quan el sistema disposa d’un codificador WIC compatible.</value>
+        /// <value>Filtre amb els formats disponibles, inclòs WebP si hi ha un codificador WIC o SkiaSharp.</value>
         public static string SaveFilter => CanEncode(".webp") ? NativeSaveFilter + "|WebP (*.webp)|*.webp" : NativeSaveFilter;
 
         #endregion Public Static Properties
@@ -196,9 +197,9 @@ namespace ImageResizer
         /// <returns>Codificador WIC o <see langword="null"/> si Windows no el pot crear.</returns>
         private static BitmapEncoder? CreateWebpEncoder()
         {
-            BitmapEncoder encoder = BitmapEncoder.Create(WebpContainerFormat);
             try
             {
+                BitmapEncoder encoder = BitmapEncoder.Create(WebpContainerFormat);
                 // La consulta de les dades força WPF a carregar el còdec del sistema.
                 return encoder.CodecInfo is not null ? encoder : null;
             }
@@ -299,6 +300,21 @@ namespace ImageResizer
             }
 
             return 255;
+        }
+
+        /// <summary>Comprova si es pot carregar el codificador WebP de SkiaSharp.</summary>
+        /// <returns><see langword="true"/> si el codificador es pot utilitzar.</returns>
+        private static bool ProbeSkiaWebp()
+        {
+            try
+            {
+                return SkiaWebp.Probe();
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException or
+                TypeInitializationException or DllNotFoundException or EntryPointNotFoundException)
+            {
+                return false;
+            }
         }
 
         /// <summary>Llegeix només els camps de metadades que es poden tornar a desar.</summary>
@@ -646,7 +662,8 @@ namespace ImageResizer
         /// <summary>Comprova si hi ha un codificador disponible per a l’extensió del fitxer.</summary>
         /// <param name="path">Camí amb l’extensió que es vol comprovar.</param>
         /// <returns><see langword="true"/> si l’aplicació pot desar en el format indicat per l’extensió.</returns>
-        public static bool CanEncode(string path) => Encoder(path) is not null;
+        public static bool CanEncode(string path) => Encoder(path) is not null ||
+            (string.Equals(Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase) && SkiaWebpAvailable.Value);
 
         /// <summary>Retalla la imatge i, si escau, la redreça abans d’extreure el rectangle.</summary>
         /// <param name="source">Imatge d’entrada.</param>
@@ -690,6 +707,7 @@ namespace ImageResizer
             ".jxr" or ".wdp" => ConfigurableImageFormat.JpegXr,
             ".png" => ConfigurableImageFormat.Png,
             ".tiff" or ".tif" => ConfigurableImageFormat.Tiff,
+            ".webp" when CreateWebpEncoder() is null && SkiaWebpAvailable.Value => ConfigurableImageFormat.Webp,
             _ => null
         };
 
@@ -858,19 +876,26 @@ namespace ImageResizer
         /// <remarks>La imatge s’escriu en un fitxer temporal i es genera un fotograma nou sense les metadades, el perfil ni la miniatura originals.</remarks>
         public static void Save(BitmapSource image, string path, ImageSaveOptions? options = null, ImageExportMetadata? metadata = null)
         {
-            BitmapEncoder encoder = Encoder(path, options) ?? throw new NotSupportedException(
-                string.Equals(Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase)
-                    ? "El Windows no té cap codificador WebP compatible."
-                    : "Tria un format de desament compatible.");
-            BitmapSource output = encoder is JpegBitmapEncoder or BmpBitmapEncoder ? Flatten(image) : image;
-            encoder.Frames.Add(BitmapFrame.Create(output, null, CreateExportMetadata(encoder, metadata), null));
+            BitmapEncoder? encoder = Encoder(path, options);
+            if (encoder is null && !(string.Equals(Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase) &&
+                SkiaWebpAvailable.Value))
+                throw new NotSupportedException("No hi ha cap codificador disponible per al format triat.");
             string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
             string temporary = Path.Combine(directory, $".llenc-{Guid.NewGuid():N}.tmp");
             try
             {
                 using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    encoder.Save(stream);
+                    if (encoder is null)
+                    {
+                        SkiaWebp.Save(stream, image, options);
+                    }
+                    else
+                    {
+                        BitmapSource output = encoder is JpegBitmapEncoder or BmpBitmapEncoder ? Flatten(image) : image;
+                        encoder.Frames.Add(BitmapFrame.Create(output, null, CreateExportMetadata(encoder, metadata), null));
+                        encoder.Save(stream);
+                    }
                     stream.Flush(flushToDisk: true);
                 }
 
