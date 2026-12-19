@@ -7,7 +7,7 @@ using System.Windows.Media.Imaging;
 namespace ImageResizer
 {
 
-    /// <summary>Mostra la imatge i gestiona el zoom, el desplaçament i el retall amb el ratolí.</summary>
+    /// <summary>Mostra la imatge i gestiona el zoom, el desplaçament, el retall i les seleccions de reparació amb el ratolí.</summary>
     public sealed class ImageSurface : FrameworkElement
     {
 
@@ -17,6 +17,7 @@ namespace ImageResizer
         private static readonly Brush HandleFill = new SolidColorBrush(Color.FromRgb(184, 237, 214));
         private static readonly Pen HandleOutline = new(Brushes.Black, 1);
         private static readonly Pen Outline = new(Brushes.White, 1.2);
+        private readonly List<Point> redactionPoints = [];
         private static readonly Brush Shade = new SolidColorBrush(Color.FromArgb(155, 12, 8, 18));
 
         #endregion Private Constant/Read-Only Fields
@@ -36,7 +37,7 @@ namespace ImageResizer
         private BitmapSource? image;
         private Vector pan;
         private double ratio;
-        private Int32Rect redaction;
+        private RepairSelection? redaction;
         private double scale = 1;
         private double width;
 
@@ -77,6 +78,14 @@ namespace ImageResizer
 
         #endregion Private Properties
 
+        #region Internal Properties
+
+        /// <summary>Obtén o assigna la forma de la selecció de reparació.</summary>
+        /// <value>Rectangle, el·lipse o contorn a mà alçada.</value>
+        internal RepairShape RedactionShape { get; set; }
+
+        #endregion Internal Properties
+
         #region Public Properties
 
         /// <summary>Obtén o assigna l’angle de redreçament de la vista.</summary>
@@ -91,12 +100,12 @@ namespace ImageResizer
         /// <value><see langword="true"/> si s’han de mostrar el marc, la quadrícula i els tiradors.</value>
         public bool CropVisible { get; set; }
 
-        /// <summary>Obtén o assigna el color del rectangle durant l’arrossegament.</summary>
+        /// <summary>Obtén o assigna el color de la zona durant l’arrossegament.</summary>
         /// <value>Color triat o <see langword="null"/> per mostrar només el contorn mentre es dibuixa.</value>
         public Color? RedactionColor { get; set; } = Colors.Black;
 
-        /// <summary>Obtén o assigna si es pot dibuixar un rectangle per tapar píxels.</summary>
-        /// <value><see langword="true"/> quan l’eina de tapar dades està activa.</value>
+        /// <summary>Obtén o assigna si es pot dibuixar una zona per aplicar-hi un efecte.</summary>
+        /// <value><see langword="true"/> quan la selecció de zones està activa.</value>
         public bool RedactionEnabled { get; set; }
 
         /// <summary>Obtén el factor de zoom visible.</summary>
@@ -105,10 +114,14 @@ namespace ImageResizer
 
         #endregion Public Properties
 
-        #region Public Events
+        #region Internal Events
 
-        /// <summary>Es produeix en confirmar un rectangle de píxels que s’ha de tapar.</summary>
-        public event Action<Int32Rect>? RedactionSelected;
+        /// <summary>Es produeix en confirmar una selecció per aplicar-hi un efecte de reparació.</summary>
+        internal event Action<RepairSelection>? RedactionSelected;
+
+        #endregion Internal Events
+
+        #region Public Events
 
         /// <summary>Es produeix quan canvia la vista o el marc de retall.</summary>
         public event EventHandler? ViewChanged;
@@ -207,20 +220,66 @@ namespace ImageResizer
             Refresh();
         }
 
-        /// <summary>Converteix l’arrossegament del ratolí en un rectangle de píxels dins la imatge.</summary>
+        /// <summary>Afegeix la posició del punter al contorn a mà alçada i tanca la forma.</summary>
         /// <param name="point">Posició actual del punter al control.</param>
-        /// <returns>Rectangle que cobreix tots els píxels seleccionats o buit si no hi ha prou recorregut.</returns>
-        private Int32Rect GetRedaction(Point point)
+        /// <returns>Selecció delimitada pel contorn o <see langword="null"/> si encara no es pot tancar.</returns>
+        private RepairSelection? GetFreehandRedaction(Point point)
         {
-            if (Math.Abs(point.X - dragStart.X) < 2 || Math.Abs(point.Y - dragStart.Y) < 2)
+            Point pixel = ToImage(point);
+            pixel = new Point(Clamp(pixel.X, 0, width), Clamp(pixel.Y, 0, height));
+            if (redactionPoints.Count == 0 || (pixel - redactionPoints[redactionPoints.Count - 1]).LengthSquared * scale * scale >= 1)
+                redactionPoints.Add(pixel);
+
+            if (redactionPoints.Count < 3)
+                return null;
+
+            StreamGeometry path = new() { FillRule = FillRule.EvenOdd };
+            using (StreamGeometryContext context = path.Open())
+            {
+                context.BeginFigure(redactionPoints[0], isFilled: true, isClosed: true);
+                for (int i = 1; i < redactionPoints.Count; i++)
+                    context.LineTo(redactionPoints[i], isStroked: true, isSmoothJoin: false);
+            }
+
+            path.Freeze();
+            Int32Rect bounds = GetPixelBounds(path.Bounds);
+            return bounds.IsEmpty ? null : new RepairSelection(bounds, path);
+        }
+
+        /// <summary>Ajusta els límits d’una selecció als píxels de la imatge.</summary>
+        /// <param name="area">Límits de la selecció en coordenades de la imatge.</param>
+        /// <returns>Rectangle enter que cobreix la selecció o buit si no n’hi ha.</returns>
+        private Int32Rect GetPixelBounds(Rect area)
+        {
+            if (area.IsEmpty || area.Width <= 0 || area.Height <= 0)
                 return Int32Rect.Empty;
 
-            Rect area = new(ToImage(dragStart), ToImage(point));
             int left = Clamp((int)Math.Floor(area.Left), 0, (int)width);
             int top = Clamp((int)Math.Floor(area.Top), 0, (int)height);
             int right = Clamp((int)Math.Ceiling(area.Right), 0, (int)width);
             int bottom = Clamp((int)Math.Ceiling(area.Bottom), 0, (int)height);
             return right > left && bottom > top ? new Int32Rect(left, top, right - left, bottom - top) : Int32Rect.Empty;
+        }
+
+        /// <summary>Converteix l’arrossegament del ratolí en la selecció de reparació activa.</summary>
+        /// <param name="point">Posició actual del punter al control.</param>
+        /// <returns>Forma seleccionada, o <see langword="null"/> si no hi ha prou recorregut.</returns>
+        private RepairSelection? GetRedaction(Point point)
+        {
+            if (RedactionShape == RepairShape.Freehand)
+                return GetFreehandRedaction(point);
+
+            if (Math.Abs(point.X - dragStart.X) < 2 || Math.Abs(point.Y - dragStart.Y) < 2)
+                return null;
+
+            Int32Rect area = GetPixelBounds(new Rect(ToImage(dragStart), ToImage(point)));
+            if (area.IsEmpty)
+                return null;
+
+            Geometry? mask = RedactionShape == RepairShape.Ellipse
+                ? new EllipseGeometry(new Rect(area.X, area.Y, area.Width, area.Height))
+                : null;
+            return new RepairSelection(area, mask);
         }
 
         /// <summary>Identifica la part del marc de retall que hi ha sota el punter.</summary>
@@ -382,13 +441,14 @@ namespace ImageResizer
                 FrameCrop();
             if (redacting)
             {
-                redaction = Int32Rect.Empty;
+                redaction = null;
+                redactionPoints.Clear();
                 InvalidateVisual();
             }
             base.OnLostMouseCapture(e);
         }
 
-        /// <summary>Inicia el desplaçament del llenç o la manipulació del marc de retall.</summary>
+        /// <summary>Inicia el desplaçament del llenç, la manipulació del retall o una selecció de reparació.</summary>
         /// <param name="e">Dades de la pulsació del ratolí, inclosos el botó i la posició.</param>
         protected override void OnMouseDown(MouseButtonEventArgs e)
         {
@@ -413,6 +473,9 @@ namespace ImageResizer
             {
                 dragMode = DragMode.Redact;
                 Cursor = Cursors.Cross;
+                redactionPoints.Clear();
+                if (RedactionShape == RepairShape.Freehand)
+                    redactionPoints.Add(ToImage(p));
             }
 
             if (dragMode != DragMode.None)
@@ -480,10 +543,10 @@ namespace ImageResizer
         {
             if (dragMode == DragMode.Redact && e.ChangedButton == MouseButton.Left)
             {
-                Int32Rect area = GetRedaction(e.GetPosition(this));
+                RepairSelection? selection = GetRedaction(e.GetPosition(this));
                 ReleaseMouseCapture();
-                if (RedactionEnabled && !area.IsEmpty)
-                    RedactionSelected?.Invoke(area);
+                if (RedactionEnabled && selection is not null)
+                    RedactionSelected?.Invoke(selection);
 
                 e.Handled = true;
             }
@@ -537,10 +600,16 @@ namespace ImageResizer
             }
             dc.Pop();
 
-            if (!redaction.IsEmpty)
-                dc.DrawRectangle(RedactionColor is Color color ? new SolidColorBrush(color) : null, Outline,
-                    new Rect(ToView(new Point(redaction.X, redaction.Y)),
-                    ToView(new Point(redaction.X + redaction.Width, redaction.Y + redaction.Height))));
+            if (redaction is RepairSelection selection)
+            {
+                Int32Rect area = selection.Bounds;
+                Geometry outline = new GeometryGroup
+                {
+                    Transform = new MatrixTransform(scale, 0, 0, scale, Origin.X, Origin.Y),
+                    Children = { selection.Mask ?? new RectangleGeometry(new Rect(area.X, area.Y, area.Width, area.Height)) }
+                };
+                dc.DrawGeometry(RedactionColor is Color color ? new SolidColorBrush(color) : null, Outline, outline);
+            }
 
             if (!CropVisible || Crop.IsEmpty)
                 return;

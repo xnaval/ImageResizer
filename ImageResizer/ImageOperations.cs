@@ -555,6 +555,62 @@ namespace ImageResizer
             return new Adjustments(brightness, contrast, 0, 0, 0, highlights, shadows);
         }
 
+        /// <summary>Aplica un efecte de reparació dins del contorn seleccionat.</summary>
+        /// <param name="source">Imatge original.</param>
+        /// <param name="selection">Límits i contorn de la selecció en píxels.</param>
+        /// <param name="effect">Funció que aplica l’efecte a un rectangle de la imatge rebuda.</param>
+        /// <returns>Imatge editada, o la imatge original si la selecció no cobreix cap píxel.</returns>
+        /// <remarks>Els píxels coberts almenys a la meitat se substitueixen completament, inclosos els de la vora.</remarks>
+        public static BitmapSource ApplyRepairSelection(BitmapSource source, RepairSelection selection,
+            Func<BitmapSource, Int32Rect, BitmapSource> effect)
+        {
+            Int32Rect bounds = selection.Bounds;
+            if (selection.Mask is not Geometry geometry)
+                return effect(source, bounds);
+
+            ValidateArea(source, bounds);
+            DrawingVisual visual = new();
+            using (DrawingContext context = visual.RenderOpen())
+            {
+                context.PushTransform(new TranslateTransform(-bounds.X, -bounds.Y));
+                context.DrawGeometry(Brushes.White, null, geometry);
+            }
+
+            RenderTargetBitmap mask = new(bounds.Width, bounds.Height, 96, 96, PixelFormats.Pbgra32);
+            mask.Render(visual);
+
+            BitmapSource target = source.Format == PixelFormats.Bgra32 || source.Format == PixelFormats.Pbgra32
+                ? source
+                : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+            CroppedBitmap cropped = new(target, bounds);
+            BitmapSource adjusted = effect(cropped, new Int32Rect(0, 0, bounds.Width, bounds.Height));
+            if (adjusted.Format != target.Format)
+                adjusted = new FormatConvertedBitmap(adjusted, target.Format, null, 0);
+
+            int stride = checked(bounds.Width * 4);
+            byte[] pixels = new byte[checked(stride * bounds.Height)];
+            target.CopyPixels(bounds, pixels, stride, 0);
+            byte[] maskRow = new byte[stride];
+            byte[] adjustedRow = new byte[stride];
+            bool hasSelectedPixels = false;
+            for (int y = 0; y < bounds.Height; y++)
+            {
+                Int32Rect row = new(0, y, bounds.Width, 1);
+                mask.CopyPixels(row, maskRow, stride, 0);
+                adjusted.CopyPixels(row, adjustedRow, stride, 0);
+                for (int i = 0; i < stride; i += 4)
+                {
+                    if (maskRow[i + 3] < 128)
+                        continue;
+
+                    Buffer.BlockCopy(adjustedRow, i, pixels, y * stride + i, 4);
+                    hasSelectedPixels = true;
+                }
+            }
+
+            return hasSelectedPixels ? WriteArea(target, bounds, pixels, stride) : source;
+        }
+
         /// <summary>Difumina una zona amb un desenfocament de caixa separable.</summary>
         /// <param name="source">Imatge original.</param>
         /// <param name="area">Rectangle en píxels contingut dins la imatge.</param>

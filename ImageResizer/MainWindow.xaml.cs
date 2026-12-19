@@ -513,22 +513,28 @@ namespace ImageResizer
             CanvasView.SetComparisonImage(ComparingAdjustments ? before : null);
         }
 
-        /// <summary>Aplica l’efecte seleccionat dins del rectangle i registra el canvi a l’historial.</summary>
-        /// <param name="area">Rectangle en coordenades de píxels de la imatge.</param>
-        private void CoverArea(Int32Rect area)
+        /// <summary>Aplica l’efecte dins del contorn seleccionat i registra el canvi a l’historial.</summary>
+        /// <param name="selection">Selecció en coordenades de píxels de la imatge.</param>
+        private void CoverArea(RepairSelection selection)
         {
             if (activeTool != RepairToolIndex || current is not BitmapSource source)
                 return;
 
             if (RepairEffect.SelectedItem == RepairPixelateOption)
-                Run(() => Commit(ImageOperations.Pixelate(source, area, (int)PixelateBlockSize.Value)), "No s’ha pogut pixelar la zona seleccionada.");
+                Run(() => Commit(ImageOperations.ApplyRepairSelection(source, selection,
+                    (image, area) => ImageOperations.Pixelate(image, area, (int)PixelateBlockSize.Value))),
+                    "No s’ha pogut pixelar la zona seleccionada.");
             else if (RepairEffect.SelectedItem == RepairBlurOption)
-                Run(() => Commit(ImageOperations.Blur(source, area, (int)BlurRadius.Value)), "No s’ha pogut desenfocar la zona seleccionada.");
+                Run(() => Commit(ImageOperations.ApplyRepairSelection(source, selection,
+                    (image, area) => ImageOperations.Blur(image, area, (int)BlurRadius.Value))),
+                    "No s’ha pogut desenfocar la zona seleccionada.");
             else if (TryReadRepairColor(CoverColor, out Color color))
-                Run(() => Commit(ImageOperations.Redact(source, area, color)), "No s’ha pogut tapar la zona seleccionada.");
+                Run(() => Commit(ImageOperations.ApplyRepairSelection(source, selection,
+                    (image, area) => ImageOperations.Redact(image, area, color))),
+                    "No s’ha pogut tapar la zona seleccionada.");
         }
 
-        /// <summary>Activa o desactiva la selecció de rectangles al llenç.</summary>
+        /// <summary>Activa o desactiva la selecció de zones al llenç.</summary>
         /// <param name="sender">Casella que habilita l’eina.</param>
         /// <param name="e">Dades del canvi d’estat de la casella.</param>
         private void CoverDataChanged(object sender, RoutedEventArgs e)
@@ -883,7 +889,7 @@ namespace ImageResizer
             }
         }
 
-        /// <summary>Mostra els controls de l’efecte triat per al rectangle.</summary>
+        /// <summary>Mostra els controls de l’efecte triat per a la zona.</summary>
         /// <param name="sender">Selector de l’efecte de reparació.</param>
         /// <param name="e">Dades del canvi de selecció.</param>
         private void RepairEffectChanged(object sender, SelectionChangedEventArgs e)
@@ -900,6 +906,19 @@ namespace ImageResizer
             RepairObscureHint.Visibility = solid ? Visibility.Collapsed : Visibility.Visible;
             CanvasView.RedactionColor = solid && CoverColorSample.Background is SolidColorBrush brush ? brush.Color : null;
             CanvasView.InvalidateVisual();
+        }
+
+        /// <summary>Configura la forma que l’eina Repara mostra en arrossegar sobre la imatge.</summary>
+        /// <param name="sender">Selector de la forma.</param>
+        /// <param name="e">Dades del canvi de selecció.</param>
+        private void RepairShapeChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!ready)
+                return;
+
+            CanvasView.RedactionShape = RepairShapeSelector.SelectedItem == RepairEllipseOption ? RepairShape.Ellipse
+                : RepairShapeSelector.SelectedItem == RepairFreehandOption ? RepairShape.Freehand
+                : RepairShape.Rectangle;
         }
 
         /// <summary>Posa a zero els controls d’ajust de llum i de color.</summary>

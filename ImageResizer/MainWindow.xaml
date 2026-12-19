@@ -214,8 +214,15 @@
                                 <CheckBox x:Name="CoverData" Content="Edita una zona" Checked="CoverDataChanged"
                                           Unchecked="CoverDataChanged" Margin="0,0,0,7"/>
                                 <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,10"
-                                           Text="Arrossega un rectangle sobre la zona que vols editar. L’efecte s’aplica en deixar anar el ratolí."/>
-                                <Label Padding="0,0,0,5" Content="Efecte del rectangle" Foreground="{StaticResource Ink}" Target="{Binding ElementName=RepairEffect}"/>
+                                           Text="Arrossega sobre la foto per marcar la zona. En deixar anar el ratolí, es tanca el contorn i s’aplica l’efecte."/>
+                                <Label Padding="0,0,0,5" Content="Forma de la selecció" Foreground="{StaticResource Ink}" Target="{Binding ElementName=RepairShapeSelector}"/>
+                                <ComboBox x:Name="RepairShapeSelector" SelectedIndex="0" SelectionChanged="RepairShapeChanged"
+                                          Padding="8,5" Margin="0,0,0,10">
+                                    <ComboBoxItem Content="Rectangle"/>
+                                    <ComboBoxItem x:Name="RepairEllipseOption" Content="El·lipse"/>
+                                    <ComboBoxItem x:Name="RepairFreehandOption" Content="Mà alçada"/>
+                                </ComboBox>
+                                <Label Padding="0,0,0,5" Content="Efecte a la zona" Foreground="{StaticResource Ink}" Target="{Binding ElementName=RepairEffect}"/>
                                 <ComboBox x:Name="RepairEffect" SelectedIndex="0" SelectionChanged="RepairEffectChanged"
                                           Padding="8,5" Margin="0,0,0,10">
                                     <ComboBoxItem Content="Color opac"/>
@@ -223,16 +230,16 @@
                                     <ComboBoxItem x:Name="RepairBlurOption" Content="Desenfocament"/>
                                 </ComboBox>
                                 <StackPanel x:Name="RepairColorControls">
-                                    <Label Padding="0,0,0,5" Content="Color del rectangle" Foreground="{StaticResource Ink}" Target="{Binding ElementName=CoverColor}"/>
+                                    <Label Padding="0,0,0,5" Content="Color de la zona" Foreground="{StaticResource Ink}" Target="{Binding ElementName=CoverColor}"/>
                                     <DockPanel Margin="0,0,0,20">
                                         <Button DockPanel.Dock="Right" x:Name="PickCoverColorButton" Click="PickRepairColorClick"
-                                                Tag="{Binding ElementName=CoverColor}" AutomationProperties.Name="Captura el color del rectangle a la pantalla"
-                                                ToolTip="Captura el color del rectangle a la pantalla" Margin="8,0,0,0" Padding="8,5">
+                                                Tag="{Binding ElementName=CoverColor}" AutomationProperties.Name="Captura el color de la zona a la pantalla"
+                                                ToolTip="Captura el color de la zona a la pantalla" Margin="8,0,0,0" Padding="8,5">
                                             <Image Source="{StaticResource EyedropperIcon}" Width="20" Height="20"/>
                                         </Button>
                                         <Button DockPanel.Dock="Right" x:Name="SelectCoverColorButton" Click="SelectRepairColorClick"
-                                                Tag="{Binding ElementName=CoverColor}" AutomationProperties.Name="Tria el color del rectangle"
-                                                ToolTip="Tria el color del rectangle" Margin="8,0,0,0" Padding="8,5">
+                                                Tag="{Binding ElementName=CoverColor}" AutomationProperties.Name="Tria el color de la zona"
+                                                ToolTip="Tria el color de la zona" Margin="8,0,0,0" Padding="8,5">
                                             <Image Source="{StaticResource ColorPaletteIcon}" Width="20" Height="20"/>
                                         </Button>
                                         <Border DockPanel.Dock="Left" x:Name="CoverColorSample" Width="24" Height="24" CornerRadius="4"
