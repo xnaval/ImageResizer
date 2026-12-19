@@ -1,9 +1,13 @@
-﻿using System.IO;
+﻿using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Forms = System.Windows.Forms;
 
 using Microsoft.Win32;
 
@@ -14,6 +18,18 @@ namespace ImageResizer
     {
 
         #region Private Constant/Read-Only Fields
+
+        private const double WebAspect = 16d / 9;
+        private const int WebMinimumWidth = 1000;
+        private const int WebPreferredWidth = 1600;
+        // Tools. Han de tenir el matix ordre que al desplegable definit a MainWindow.xaml.
+        private const int CropToolIndex = 0;
+        private const int ResizeToolIndex = 1;
+        private const int WebToolIndex = 2;
+        private const int AdjustToolIndex = 3;
+        private const int StyleToolIndex = 4;
+        private const int RepairToolIndex = 5;
+        private const int InfoToolIndex = 6;
 
         /// <summary>Opcions de relació d’aspecte en l’ordre en què apareixen al selector.</summary>
         private static readonly AspectChoice[] AspectChoices = 
@@ -32,6 +48,19 @@ namespace ImageResizer
 
         private readonly Stack<BitmapSource> redo = new();
 
+        /// <summary>Estils disponibles i valors que s’apliquen al 100 % d’intensitat.</summary>
+        private static readonly (string Label, Adjustments Settings)[] StylePresets =
+        [
+            ("Original", default),
+            ("Natural", new Adjustments(2, 5, 7, 0, 0)),
+            ("Càlid suau", new Adjustments(4, 3, 7, 18, 0)),
+            ("Blanc i negre", new Adjustments(0, 8, -100, 0, 0)),
+            ("Llum suau", new Adjustments(7, -4, 0, 0, 0, Highlights: -9, Shadows: 18)),
+            ("Contrast", new Adjustments(0, 14, 4, 0, 0, Highlights: 4, Shadows: -5)),
+            ("Colors vius", new Adjustments(1, 5, 26, 0, 0)),
+            ("Fred suau", new Adjustments(2, 2, 3, -18, 0))
+        ];
+
         private readonly Stack<BitmapSource> undo = new();
 
         #endregion Private Constant/Read-Only Fields
@@ -43,6 +72,8 @@ namespace ImageResizer
         private int fileFrames = 1;
         private BitmapSource? original;
         private ImageDetails? originalDetails;
+        private string? originalPath;
+        private (int AspectIndex, Rect Frame, double Angle)? parkedCrop;
         private string? path;
         private BitmapSource? previewBase;
         private CancellationTokenSource? previewCancellation;
@@ -71,6 +102,31 @@ namespace ImageResizer
 
         }
 
+        /// <summary>Exposa la finestra WPF com a propietària del diàleg de color de Windows.</summary>
+        private sealed class RepairColorDialogOwner : Forms.IWin32Window
+        {
+            #region Constructors
+
+            /// <summary>Associa el diàleg a la finestra principal.</summary>
+            /// <param name="pHandle">Identificador natiu de la finestra WPF.</param>
+            public RepairColorDialogOwner(IntPtr pHandle) => Handle = pHandle;
+
+            #endregion Constructors
+
+            #region Public Properties
+
+            /// <summary>Obtén l’identificador natiu de la finestra propietària.</summary>
+            /// <value>Identificador que fa servir el diàleg de Windows.</value>
+            public IntPtr Handle { get; }
+
+            #endregion Public Properties
+        }
+
+        /// <summary>Representa una opció d’estil a la quadrícula de previsualitzacions.</summary>
+        /// <param name="Label">Nom de l’estil que veu l’usuari.</param>
+        /// <param name="Thumbnail">Mostra de l’estil aplicada a la imatge actual.</param>
+        private sealed record StyleThumbnail(string Label, BitmapSource Thumbnail);
+
         #endregion Private Nested Types
 
         #region Constructors
@@ -84,6 +140,7 @@ namespace ImageResizer
             Aspects.ItemsSource = AspectChoices;
             Aspects.SelectedIndex = 0;
             SizePresets.SelectedIndex = 0;
+            CanvasView.RedactionSelected += CoverArea;
             CanvasView.ViewChanged += (_, _) => UpdateStatus();
             previewTimer.Tick += RenderPreview;
             ready = true;
@@ -93,6 +150,12 @@ namespace ImageResizer
         #endregion Constructors
 
         #region Private Properties
+
+        /// <summary>Indica si el llenç ha de mostrar la comparació amb l’abans a l’esquerra.</summary>
+        /// <value><see langword="true"/> si s’ha activat la comparació a l’eina actual.</value>
+        private bool ComparingAdjustments => activeTool == StyleToolIndex
+            ? StyleBefore.IsChecked == true
+            : activeTool == AdjustToolIndex && AdjustBefore.IsChecked == true;
 
         /// <summary>Indica si el marc de retall o l’angle de redreçament difereixen de la imatge actual.</summary>
         /// <value><see langword="true"/> quan s’ha carregat una imatge i el retall o l’angle n’alteraria el resultat.</value>
@@ -112,23 +175,38 @@ namespace ImageResizer
         /// <value><see langword="true"/> quan la imatge difereix de la desada o té ajustos pendents d’aplicar.</value>
         private bool Dirty => current is not null && (current != saved || Pending);
 
+        /// <summary>Obtén els camps descriptius que es poden conservar a l’exportació.</summary>
+        /// <value>Metadades descriptives o <see langword="null"/> quan s’han d’ometre.</value>
+        private ImageExportMetadata? MetadataToSave => OmitMetadata.IsChecked == false ? originalDetails?.Metadata : null;
+
         /// <summary>Indica si hi ha un canvi pendent a l’eina activa.</summary>
         /// <value><see langword="true"/> quan el retall, la millora o la mida que s’està editant encara s’ha d’aplicar.</value>
         private bool Pending => activeTool switch
         {
-            0 => CropPending,
-            1 => !Settings.IsNeutral,
-            2 => resizePending,
+            CropToolIndex => CropPending,
+            AdjustToolIndex => !Settings.IsNeutral,
+            ResizeToolIndex => resizePending,
+            StyleToolIndex => !Settings.IsNeutral,
             _ => false
         };
 
         /// <summary>Obtén els valors actuals dels controls d’ajust de la imatge.</summary>
         /// <value>Conjunt de valors de lluminositat, contrast, saturació, temperatura i tint.</value>
-        private Adjustments Settings => new(Brightness.Value, Contrast.Value, Saturation.Value, Warmth.Value, Tint.Value);
+        private Adjustments Settings => activeTool == StyleToolIndex
+            ? StyleSettings(StyleSelector.SelectedIndex, StyleIntensity.Value / 100)
+            : new Adjustments(Brightness.Value, Contrast.Value, Saturation.Value, Warmth.Value, Tint.Value,
+                Highlights.Value, Shadows.Value);
 
         #endregion Private Properties
 
         #region Private Static Methods
+
+        /// <summary>Comprova si les dimensions són compatibles amb els límits de redimensionament.</summary>
+        /// <param name="width">Amplada de sortida en píxels.</param>
+        /// <param name="height">Alçada de sortida en píxels.</param>
+        /// <returns><see langword="true"/> si les dimensions i el nombre total de píxels són vàlids.</returns>
+        private static bool CanResize(int width, long height) =>
+            width > 0 && width <= MaxDimension && height > 0 && height <= MaxDimension && width * height <= MaxResizePixels;
 
         /// <summary>Determina si l’excepció es pot tractar com un error d’edició o de fitxer.</summary>
         /// <param name="ex">Excepció que s’ha de comprovar.</param>
@@ -137,9 +215,64 @@ namespace ImageResizer
                 or InvalidOperationException or FileFormatException or OutOfMemoryException or OverflowException or System.Runtime.InteropServices.COMException
                 or System.Security.SecurityException;
 
+        /// <summary>Calcula els ajustos de color i llum d’un estil.</summary>
+        /// <param name="style">Índex de l’estil triat.</param>
+        /// <param name="strength">Intensitat entre zero i u.</param>
+        /// <returns>Ajustos escalats segons la intensitat.</returns>
+        private static Adjustments StyleSettings(int style, double strength)
+        {
+            if (style < 0 || style >= StylePresets.Length)
+                return default;
+
+            Adjustments settings = StylePresets[style].Settings;
+            return new Adjustments(settings.Brightness * strength, settings.Contrast * strength,
+                settings.Saturation * strength, settings.Warmth * strength, settings.Tint * strength,
+                settings.Highlights * strength, settings.Shadows * strength);
+        }
+
+        /// <summary>Converteix un codi hexadecimal en un color RGB opac.</summary>
+        /// <param name="text">Codi de color en format #RRGGBB.</param>
+        /// <param name="color">Color opac resultant si el codi és vàlid.</param>
+        /// <returns><see langword="true"/> si el codi té un format vàlid.</returns>
+        private static bool TryParseRepairColor(string text, out Color color)
+        {
+            string hex = text.Trim();
+            if (hex.Length == 7 && hex[0] == '#' &&
+                uint.TryParse(hex.Substring(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgb))
+            {
+                color = Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+                return true;
+            }
+
+            color = default;
+            return false;
+        }
+
         #endregion Private Static Methods
 
         #region Private Methods
+
+        /// <summary>Afegeix un fons 16:9 mantenint tota la imatge a la mida original.</summary>
+        /// <param name="sender">Botó que afegeix el fons.</param>
+        /// <param name="e">Dades de l’activació del botó.</param>
+        private void AddBackgroundClick(object sender, RoutedEventArgs e)
+        {
+            if (current is not BitmapSource source || !TryReadRepairColor(BackgroundColor, out Color color))
+                return;
+
+            long units = Math.Max((source.PixelWidth + 15L) / 16, (source.PixelHeight + 8L) / 9);
+            long width = units * 16;
+            long height = units * 9;
+            if (width > MaxDimension || !CanResize((int)width, height))
+            {
+                MessageBox.Show(this, "El fons 16:9 superaria el límit de mida. Redimensiona la imatge abans d’afegir-lo.",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            Run(() => Commit(ImageOperations.AddSolidBackground(source, (int)width, (int)height, color), resetView: true),
+                "No s’ha pogut afegir el fons a la imatge.");
+        }
 
         /// <summary>Mostra la imatge a mida real.</summary>
         /// <param name="sender">Control o enllaç d’ordre que origina l’esdeveniment.</param>
@@ -154,13 +287,7 @@ namespace ImageResizer
             if (!ready || updating || current is null)
                 return;
 
-            CancelPreview();
-            if (Settings.IsNeutral)
-                CanvasView.SetImage(current, reset: false);
-            else
-                previewTimer.Start();
-
-            UpdateUi();
+            QueueAdjustmentPreview();
         }
 
         /// <summary>Gestiona el canvi d'angle seleccionat.</summary>
@@ -221,9 +348,10 @@ namespace ImageResizer
         /// <returns><see langword="true"/> si el canvi s’ha aplicat o no hi havia cap canvi pendent.</returns>
         private bool ApplyPending() => !Pending || (activeTool switch
         {
-            0 => ApplyCrop(),
-            1 => ApplyAdjustments(),
-            2 => ApplyResize(),
+            CropToolIndex => ApplyCrop(),
+            AdjustToolIndex => ApplyAdjustments(),
+            ResizeToolIndex => ApplyResize(),
+            StyleToolIndex => ApplyAdjustments(),
             _ => true
         });
 
@@ -258,7 +386,7 @@ namespace ImageResizer
                 return true;
 
             if (!int.TryParse(PixelWidth.Text, out int width) || !int.TryParse(PixelHeight.Text, out int height)
-                || width < 1 || height < 1 || width > MaxDimension || height > MaxDimension || (long)width * height > MaxResizePixels)
+                || !CanResize(width, height))
             {
                 MessageBox.Show(this, "Introdueix dimensions enteres entre 1 i 32.767 px, amb un màxim de 100 milions de píxels totals.",
                     Title, MessageBoxButton.OK, MessageBoxImage.Information);
@@ -283,6 +411,27 @@ namespace ImageResizer
 
             ResetAspect();
             UpdateUi();
+        }
+
+        /// <summary>Calcula i previsualitza una millora automàtica de la llum de la imatge.</summary>
+        /// <param name="sender">Botó que sol·licita la millora.</param>
+        /// <param name="e">Dades de l’activació del botó.</param>
+        private void AutoEnhanceClick(object sender, RoutedEventArgs e)
+        {
+            if (current is not BitmapSource source)
+                return;
+
+            Run(() =>
+            {
+                Adjustments settings = ImageOperations.AnalyzeEnhancement(source);
+                updating = true;
+                Brightness.Value = settings.Brightness;
+                Contrast.Value = settings.Contrast;
+                Highlights.Value = settings.Highlights;
+                Shadows.Value = settings.Shadows;
+                updating = false;
+                QueueAdjustmentPreview();
+            }, "No s’ha pogut calcular la millora automàtica.");
         }
 
         /// <summary>Cancel·la la previsualització pendent.</summary>
@@ -345,8 +494,50 @@ namespace ImageResizer
 
             undo.Push(current);
             redo.Clear();
+            if (bitmap.PixelWidth != current.PixelWidth || bitmap.PixelHeight != current.PixelHeight)
+                parkedCrop = null;
+
             current = bitmap;
             RefreshImage(resetView);
+        }
+
+        /// <summary>Activa o desactiva la comparació sense recalcular la previsualització.</summary>
+        /// <param name="sender">Casella que activa la comparació.</param>
+        /// <param name="e">Dades del canvi d’estat de la casella.</param>
+        private void ComparisonChanged(object sender, RoutedEventArgs e)
+        {
+            if (!ready || updating)
+                return;
+
+            BitmapSource? before = Settings.IsNeutral ? current : previewBase ?? current;
+            CanvasView.SetComparisonImage(ComparingAdjustments ? before : null);
+        }
+
+        /// <summary>Aplica l’efecte seleccionat dins del rectangle i registra el canvi a l’historial.</summary>
+        /// <param name="area">Rectangle en coordenades de píxels de la imatge.</param>
+        private void CoverArea(Int32Rect area)
+        {
+            if (activeTool != RepairToolIndex || current is not BitmapSource source)
+                return;
+
+            if (RepairEffect.SelectedItem == RepairPixelateOption)
+                Run(() => Commit(ImageOperations.Pixelate(source, area, (int)PixelateBlockSize.Value)), "No s’ha pogut pixelar la zona seleccionada.");
+            else if (RepairEffect.SelectedItem == RepairBlurOption)
+                Run(() => Commit(ImageOperations.Blur(source, area, (int)BlurRadius.Value)), "No s’ha pogut desenfocar la zona seleccionada.");
+            else if (TryReadRepairColor(CoverColor, out Color color))
+                Run(() => Commit(ImageOperations.Redact(source, area, color)), "No s’ha pogut tapar la zona seleccionada.");
+        }
+
+        /// <summary>Activa o desactiva la selecció de rectangles al llenç.</summary>
+        /// <param name="sender">Casella que habilita l’eina.</param>
+        /// <param name="e">Dades del canvi d’estat de la casella.</param>
+        private void CoverDataChanged(object sender, RoutedEventArgs e)
+        {
+            if (!ready || updating || activeTool != RepairToolIndex)
+                return;
+
+            CanvasView.RedactionEnabled = CoverData.IsChecked == true;
+            CanvasView.Cursor = CanvasView.RedactionEnabled ? Cursors.Cross : Cursors.Arrow;
         }
 
         /// <summary>Gestiona el canvi de valor d’una dimensió.</summary>
@@ -389,6 +580,24 @@ namespace ImageResizer
         /// <param name="sender">Control o enllaç d’ordre que origina l’esdeveniment.</param>
         /// <param name="e">Dades de l’activació del botó d’encaix.</param>
         private void FitClick(object sender, RoutedEventArgs e) => CanvasView.Fit();
+
+        /// <summary>Calcula l’àrea de la imatge i les dimensions de la còpia JPEG.</summary>
+        /// <returns>Rectangle en píxels de la imatge i dimensions resultants.</returns>
+        /// <remarks>Conserva l’amplada del retall si és inferior a la preferida i només amplia si l’usuari ho demana.</remarks>
+        private (Int32Rect Crop, int Width, long Height) GetWebExportDimensions()
+        {
+            bool wholeImage = WebWholeImage.IsChecked == true;
+            Int32Rect crop = wholeImage
+                ? new Int32Rect(0, 0, current!.PixelWidth, current.PixelHeight)
+                : CanvasView.PixelCrop();
+            int width = Math.Min(crop.Width, WebPreferredWidth);
+            if (width < WebMinimumWidth && WebUpscale.IsChecked == true)
+                width = WebMinimumWidth;
+
+            double aspect = wholeImage ? (double)crop.Width / crop.Height : WebAspect;
+            long height = Math.Max(1L, (long)Math.Round(width / aspect, MidpointRounding.AwayFromZero));
+            return (crop, width, height);
+        }
 
         /// <summary>Habilita l’ordre si s’ha carregat una imatge.</summary>
         /// <param name="sender">Control o enllaç d’ordre que origina l’esdeveniment.</param>
@@ -476,6 +685,55 @@ namespace ImageResizer
                 OpenPath(dialog.FileName);
         }
 
+        /// <summary>Obre el diàleg de Windows amb el color del camp associat al botó.</summary>
+        /// <param name="sender">Botó que té associat el camp del color.</param>
+        /// <param name="e">Dades de l’activació del botó.</param>
+        private void SelectRepairColorClick(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button { Tag: TextBox input })
+                return;
+
+            if (!TryParseRepairColor(input.Text, out Color color))
+                color = input == CoverColor ? Colors.Black : Colors.White;
+
+            using Forms.ColorDialog picker = new()
+            {
+                Color = System.Drawing.Color.FromArgb(color.R, color.G, color.B),
+                FullOpen = true
+            };
+            RepairColorDialogOwner owner = new(new WindowInteropHelper(this).EnsureHandle());
+            if (picker.ShowDialog(owner) == Forms.DialogResult.OK)
+                input.Text = $"#{picker.Color.R:X2}{picker.Color.G:X2}{picker.Color.B:X2}";
+        }
+
+        /// <summary>Gestiona el clic al botó de captura de color de pantalla.</summary>
+        /// <param name="sender">Botó que té associat el camp del color.</param>
+        /// <param name="e">Dades de l’activació del botó.</param>
+        private async void PickRepairColorClick(object sender, System.Windows.RoutedEventArgs e)
+        {
+            if (sender is not Button { Tag: TextBox input })
+                return;
+
+            ((Button)sender).IsEnabled = false;
+
+            try
+            {
+                System.Windows.Media.Color? selected = await ScreenColorPicker.PickAsync();
+                if (!selected.HasValue)
+                    return; // Cancel·lat amb Esc.
+                Color color = selected.Value;
+                input.Text = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
+            }
+            catch (System.Exception ex)
+            {
+                System.Windows.MessageBox.Show(this, ex.Message, "Captura de color", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+            }
+            finally
+            {
+                ((Button)sender).IsEnabled = true;
+            }
+        }
+
         /// <summary>Gestiona el canvi de l'opció de predefinició de mida.</summary>
         /// <param name="sender">L’objecte que envia l’esdeveniment.</param>
         /// <param name="e">Arguments de l’esdeveniment.</param>
@@ -499,6 +757,21 @@ namespace ImageResizer
                 : "";
         }
 
+        /// <summary>Mostra la imatge base o programa el processament de la previsualització actual.</summary>
+        private void QueueAdjustmentPreview()
+        {
+            if (current is null)
+                return;
+
+            CancelPreview();
+            if (Settings.IsNeutral)
+                CanvasView.SetImage(current, reset: false, comparison: ComparingAdjustments ? current : null);
+            else
+                previewTimer.Start();
+
+            UpdateUi();
+        }
+
         /// <summary>Habilita l’ordre de refer si l’historial ho permet i no hi ha cap canvi pendent.</summary>
         /// <param name="sender">Control o enllaç d’ordre que origina l’esdeveniment.</param>
         /// <param name="e">Dades de consulta que reben l’estat de l’ordre de refer.</param>
@@ -513,6 +786,7 @@ namespace ImageResizer
             {
                 undo.Push(current);
                 current = redo.Pop();
+                parkedCrop = null;
                 RefreshImage(resetView: true);
             }
         }
@@ -526,10 +800,27 @@ namespace ImageResizer
             updating = true;
             Angle.Value = 0;
             ResetAdjustmentValues();
+            StyleBefore.IsChecked = false;
+            StyleSelector.SelectedIndex = 0;
+            StyleIntensity.Value = 100;
             LoadDimensions();
             CanvasView.Angle = 0;
             CanvasView.SetImage(current, resetView);
-            ResetAspect();
+            if (activeTool == CropToolIndex && parkedCrop is { } draft)
+            {
+                parkedCrop = null;
+                Aspects.SelectedIndex = draft.AspectIndex;
+                ResetAspect();
+                Angle.Value = CanvasView.Angle = draft.Angle;
+                CanvasView.RestoreCrop(draft.Frame);
+            }
+            else
+            {
+                ResetAspect();
+            }
+
+            if (activeTool == StyleToolIndex && current is not null)
+                UpdateStyleThumbnails(current);
             updating = false;
             UpdateUi();
         }
@@ -540,7 +831,7 @@ namespace ImageResizer
         private async void RenderPreview(object? sender, EventArgs e)
         {
             previewTimer.Stop();
-            if (current is null)
+            if (current is null || Settings.IsNeutral)
                 return;
 
             BitmapSource full = current;
@@ -554,7 +845,7 @@ namespace ImageResizer
                     Math.Max(1, (int)Math.Round(full.PixelWidth * factor)), Math.Max(1, (int)Math.Round(full.PixelHeight * factor)));
                 BitmapSource result = await Task.Run(() => ImageOperations.Adjust(source, settings, cancellation.Token), cancellation.Token);
                 if (!cancellation.IsCancellationRequested)
-                    CanvasView.SetImage(result, reset: false, full.PixelWidth, full.PixelHeight);
+                    CanvasView.SetImage(result, reset: false, full.PixelWidth, full.PixelHeight, ComparingAdjustments ? source : null);
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) when (IsOperationError(ex))
@@ -568,8 +859,55 @@ namespace ImageResizer
             }
         }
 
+        /// <summary>Actualitza la mostra de color i el rectangle de la previsualització.</summary>
+        /// <param name="sender">Camp de color que s’ha editat.</param>
+        /// <param name="e">Dades del canvi de text.</param>
+        private void RepairColorChanged(object sender, TextChangedEventArgs e)
+        {
+            if (!ready || sender is not TextBox input || !TryParseRepairColor(input.Text, out Color color))
+                return;
+
+            SolidColorBrush brush = new(color);
+            if (input == CoverColor)
+            {
+                CoverColorSample.Background = brush;
+                if (RepairEffect.SelectedIndex == 0)
+                {
+                    CanvasView.RedactionColor = color;
+                    CanvasView.InvalidateVisual();
+                }
+            }
+            else
+            {
+                BackgroundColorSample.Background = brush;
+            }
+        }
+
+        /// <summary>Mostra els controls de l’efecte triat per al rectangle.</summary>
+        /// <param name="sender">Selector de l’efecte de reparació.</param>
+        /// <param name="e">Dades del canvi de selecció.</param>
+        private void RepairEffectChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!ready)
+                return;
+
+            bool pixelate = RepairEffect.SelectedItem == RepairPixelateOption;
+            bool blur = RepairEffect.SelectedItem == RepairBlurOption;
+            bool solid = !pixelate && !blur;
+            RepairColorControls.Visibility = solid ? Visibility.Visible : Visibility.Collapsed;
+            RepairPixelateControls.Visibility = pixelate ? Visibility.Visible : Visibility.Collapsed;
+            RepairBlurControls.Visibility = blur ? Visibility.Visible : Visibility.Collapsed;
+            RepairObscureHint.Visibility = solid ? Visibility.Collapsed : Visibility.Visible;
+            CanvasView.RedactionColor = solid && CoverColorSample.Background is SolidColorBrush brush ? brush.Color : null;
+            CanvasView.InvalidateVisual();
+        }
+
         /// <summary>Posa a zero els controls d’ajust de llum i de color.</summary>
-        private void ResetAdjustmentValues() => Brightness.Value = Contrast.Value = Saturation.Value = Warmth.Value = Tint.Value = 0;
+        private void ResetAdjustmentValues()
+        {
+            Brightness.Value = Contrast.Value = Saturation.Value = Warmth.Value = Tint.Value = Highlights.Value = Shadows.Value = 0;
+            AdjustBefore.IsChecked = false;
+        }
 
         /// <summary>Restableix l’aspecte del llenç segons l’opció seleccionada.</summary>
         private void ResetAspect()
@@ -577,7 +915,9 @@ namespace ImageResizer
             if (current is null)
                 return;
 
-            double aspect = (Aspects.SelectedItem as AspectChoice)?.Ratio ?? 0;
+            double aspect = activeTool == WebToolIndex
+                ? (WebWholeImage.IsChecked == true ? 0 : WebAspect)
+                : (Aspects.SelectedItem as AspectChoice)?.Ratio ?? 0;
             CanvasView.SetAspect(aspect < 0 ? (double)current.PixelWidth / current.PixelHeight : aspect);
         }
 
@@ -586,6 +926,7 @@ namespace ImageResizer
         /// <param name="e">Arguments de l’esdeveniment.</param>
         private void ResetClick(object sender, RoutedEventArgs e)
         {
+            parkedCrop = null;
             ClearDrafts();
             if (original is not null)
                 Commit(original, resetView: true);
@@ -651,7 +992,7 @@ namespace ImageResizer
 
             return Run(() =>
             {
-                ImageOperations.Save(current!, destination, options);
+                ImageOperations.Save(current!, destination, options, MetadataToSave);
                 path = destination;
                 saved = current;
                 fileFrames = 1;
@@ -674,14 +1015,53 @@ namespace ImageResizer
         /// <param name="e">Arguments de l’esdeveniment.</param>
         private void SaveClick(object sender, RoutedEventArgs e) => Save(asCopy: false);
 
+        /// <summary>Retalla i redimensiona la còpia per a la web, i la desa a la destinació escollida.</summary>
+        /// <param name="destination">Camí de la còpia JPEG.</param>
+        /// <param name="options">Opcions JPEG o <see langword="null"/> per usar els valors per defecte.</param>
+        private void SaveWebCopy(string destination, ImageSaveOptions? options)
+        {
+            string fullPath = Path.GetFullPath(destination);
+            if (string.Equals(fullPath, path, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(fullPath, originalPath, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Tria un nom o una carpeta diferent per conservar la imatge original.");
+
+            if (ImageOperations.GetConfigurableFormat(fullPath) != ConfigurableImageFormat.Jpeg)
+                throw new NotSupportedException("Tria un fitxer amb extensió .jpg o .jpeg.");
+
+            (Int32Rect crop, int width, long height) = GetWebExportDimensions();
+            if (!CanResize(width, height))
+                throw new NotSupportedException("Les dimensions de la còpia superen el límit d’edició.");
+
+            BitmapSource selected = ImageOperations.Crop(current!, crop, 0);
+            ImageOperations.Save(ImageOperations.Resize(selected, width, (int)height), fullPath, options, MetadataToSave);
+
+            WebExportStatus.Text = $"Còpia desada · {Path.GetFileName(fullPath)}";
+            WebExportStatus.ToolTip = fullPath;
+            WebExportStatus.Visibility = Visibility.Visible;
+        }
+
         /// <summary>Mostra l'eina seleccionada.</summary>
         private void ShowTool()
         {
-            CropPanel.Visibility = activeTool == 0 ? Visibility.Visible : Visibility.Collapsed;
-            AdjustPanel.Visibility = activeTool == 1 ? Visibility.Visible : Visibility.Collapsed;
-            ResizePanel.Visibility = activeTool == 2 ? Visibility.Visible : Visibility.Collapsed;
-            InfoPanel.Visibility = activeTool == 3 ? Visibility.Visible : Visibility.Collapsed;
-            CanvasView.CropVisible = current is not null && activeTool == 0;
+            CropPanel.Visibility = activeTool == CropToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            ResizePanel.Visibility = activeTool == ResizeToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            WebPanel.Visibility = activeTool == WebToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            AdjustPanel.Visibility = activeTool == AdjustToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            StylePanel.Visibility = activeTool == StyleToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            RepairPanel.Visibility = activeTool == RepairToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            InfoPanel.Visibility = activeTool == InfoToolIndex ? Visibility.Visible : Visibility.Collapsed;
+            CanvasView.RedactionEnabled = activeTool == RepairToolIndex && CoverData.IsChecked == true;
+            CanvasView.CropVisible = current is not null &&
+                (activeTool == CropToolIndex || (activeTool == WebToolIndex && WebWholeImage.IsChecked != true));
+        }
+
+        /// <summary>Actualitza la previsualització quan es tria un altre estil.</summary>
+        /// <param name="sender">Llista on es tria l’estil.</param>
+        /// <param name="e">Dades del canvi de selecció.</param>
+        private void StyleSelectionChanged(object sender, RoutedEventArgs e)
+        {
+            if (ready && !updating)
+                QueueAdjustmentPreview();
         }
 
         /// <summary>Gestiona el canvi d'eina seleccionada.</summary>
@@ -692,7 +1072,11 @@ namespace ImageResizer
             if (!ready || updating || ToolSelector.SelectedIndex < 0 || ToolSelector.SelectedIndex == activeTool)
                 return;
 
-            if (!ApplyPending())
+            if (activeTool == CropToolIndex)
+            {
+                parkedCrop = CropPending ? (Aspects.SelectedIndex, CanvasView.Crop, Angle.Value) : null;
+            }
+            else if (!ApplyPending())
             {
                 updating = true;
                 ToolSelector.SelectedIndex = activeTool;
@@ -700,9 +1084,17 @@ namespace ImageResizer
                 return;
             }
 
+            bool webChanged = activeTool == WebToolIndex || ToolSelector.SelectedIndex == WebToolIndex;
+            if (ToolSelector.SelectedIndex == WebToolIndex)
+            {
+                WebWholeImage.IsChecked = false;
+                WebUpscale.IsChecked = false;
+                WebExportStatus.Visibility = Visibility.Collapsed;
+            }
+
             activeTool = ToolSelector.SelectedIndex;
             ShowTool();
-            RefreshImage(resetView: false);
+            RefreshImage(resetView: webChanged);
         }
 
         /// <summary>Gestiona el clic als botons de transformació.</summary>
@@ -744,6 +1136,21 @@ namespace ImageResizer
             }, "No s’ha pogut girar la imatge.");
         }
 
+        /// <summary>Llegeix el color i avisa l’usuari si el codi hexadecimal és invàlid.</summary>
+        /// <param name="input">Camp que conté el color.</param>
+        /// <param name="color">Color opac resultant si el camp és vàlid.</param>
+        /// <returns><see langword="true"/> si és possible aplicar el color.</returns>
+        private bool TryReadRepairColor(TextBox input, out Color color)
+        {
+            if (TryParseRepairColor(input.Text, out color))
+                return true;
+
+            MessageBox.Show(this, "Introdueix un color en format #RRGGBB, com ara #FFFFFF.", Title,
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            input.Focus();
+            return false;
+        }
+
         /// <summary>Habilita l’ordre de desfer quan hi ha un canvi pendent o una versió anterior a l’historial.</summary>
         /// <param name="sender">Control o enllaç d’ordre que origina l’esdeveniment.</param>
         /// <param name="e">Dades de consulta que reben l’estat de l’ordre de desfer.</param>
@@ -764,6 +1171,7 @@ namespace ImageResizer
             {
                 redo.Push(current);
                 current = undo.Pop();
+                parkedCrop = null;
                 RefreshImage(resetView: true);
             }
         }
@@ -809,6 +1217,35 @@ namespace ImageResizer
             """;
         }
 
+        /// <summary>Mostra el resum de publicació i l’avís de resolució, si cal.</summary>
+        private void UpdateWebPreview()
+        {
+            (Int32Rect crop, int width, long height) = GetWebExportDimensions();
+            bool wholeImage = WebWholeImage.IsChecked == true;
+            bool canExport = CanResize(width, height);
+
+            WebSummary.Text = $"JPEG · {width:N0} × {height:N0} px" + (wholeImage ? "" : " · 16:9");
+            WebUpscale.Visibility = crop.Width < WebMinimumWidth ? Visibility.Visible : Visibility.Collapsed;
+            WebExportButton.IsEnabled = canExport;
+
+            string notice = "";
+            if (!canExport)
+                notice = "La mida de sortida supera el límit d’edició. Ajusta el retall o desactiva l’ampliació.";
+            else if (crop.Width < WebMinimumWidth)
+                notice = width > crop.Width
+                    ? $"La selecció té {crop.Width:N0} px d’amplada. S’ampliarà a {WebMinimumWidth:N0} px."
+                    : $"La selecció té {crop.Width:N0} px d’amplada i queda per sota del mínim de {WebMinimumWidth:N0} px.";
+
+            if (wholeImage && Math.Abs(crop.Width - crop.Height * WebAspect) > 0.5)
+                notice += (notice.Length == 0 ? "" : "\n") + "La imatge sencera conserva la proporció original.";
+
+            if (fileFrames > 1)
+                notice += (notice.Length == 0 ? "" : "\n") + "La còpia contindrà el primer fotograma o pàgina.";
+
+            WebNotice.Text = notice;
+            WebNotice.Visibility = notice.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         /// <summary>Actualitza la línia d’estat amb informació sobre la imatge actual.</summary>
         private void UpdateStatus()
         {
@@ -829,6 +1266,27 @@ namespace ImageResizer
             string selection = CanvasView.CropVisible ? $"   ·   Retall {CanvasView.PixelCrop().Width} × {CanvasView.PixelCrop().Height} px" : "";
             string frames = fileFrames > 1 ? $"   ·   Primer fotograma de {fileFrames}" : "";
             StatusLine.Text = $"{Path.GetExtension(path)?.TrimStart('.').ToUpperInvariant()}   ·   {current.PixelWidth} × {current.PixelHeight} px{selection}{frames}";
+            if (activeTool == WebToolIndex && !updating)
+                UpdateWebPreview();
+        }
+
+        /// <summary>Mostra cada estil amb una miniatura generada a partir de la imatge actual.</summary>
+        /// <param name="source">Imatge usada per generar les miniatures.</param>
+        private void UpdateStyleThumbnails(BitmapSource source)
+        {
+            Run(() =>
+            {
+                double factor = Math.Min(1, 150d / Math.Max(source.PixelWidth, source.PixelHeight));
+                BitmapSource sample = ImageOperations.Resize(source, Math.Max(1, (int)Math.Round(source.PixelWidth * factor)),
+                    Math.Max(1, (int)Math.Round(source.PixelHeight * factor)));
+                StyleThumbnail[] thumbnails = new StyleThumbnail[StylePresets.Length];
+                for (int i = 0; i < thumbnails.Length; i++)
+                    thumbnails[i] = new StyleThumbnail(StylePresets[i].Label,
+                        ImageOperations.Adjust(sample, StylePresets[i].Settings));
+
+                StyleSelector.ItemsSource = thumbnails;
+                StyleSelector.SelectedIndex = 0;
+            }, "No s’han pogut preparar les miniatures dels estils.");
         }
 
         /// <summary>Actualitza l’estat de la interfície segons l’estat actual de la imatge.</summary>
@@ -840,9 +1298,51 @@ namespace ImageResizer
             bool loaded = current is not null;
             Tools.IsEnabled = ZoomTools.IsEnabled = loaded;
             EmptyState.Visibility = loaded ? Visibility.Collapsed : Visibility.Visible;
-            if (activeTool == 3)
+            if (activeTool == InfoToolIndex)
                 UpdateInfo();
             UpdateStatus();
+        }
+
+        /// <summary>Exporta l’enquadrament web en JPEG a una destinació separada.</summary>
+        /// <param name="sender">Botó que inicia l’exportació.</param>
+        /// <param name="e">Dades de l’activació del botó.</param>
+        private void WebExportClick(object sender, RoutedEventArgs e)
+        {
+            if (current is null || path is not string sourcePath)
+                return;
+
+            (string Path, ImageSaveOptions? Options)? selection = null;
+            string suggestedName = Path.GetFileNameWithoutExtension(sourcePath) + "-web";
+            if (!Run(() => selection = ImageSaveDialog.Show(this, sourcePath, "Desa una còpia per a la web",
+                    suggestedName, "JPEG (*.jpg)|*.jpg"), "No s’ha pogut obrir el diàleg de desament.")
+                || !selection.HasValue)
+                return;
+
+            (string destination, ImageSaveOptions? options) = selection.Value;
+            Run(() => SaveWebCopy(destination, options), "No s’ha pogut desar la còpia per a la web.");
+        }
+
+        /// <summary>Actualitza la mida de sortida segons si es permet ampliar una selecció petita.</summary>
+        /// <param name="sender">Casella que controla l’ampliació.</param>
+        /// <param name="e">Dades del canvi d’estat de la casella.</param>
+        private void WebUpscaleChanged(object sender, RoutedEventArgs e)
+        {
+            if (ready && activeTool == WebToolIndex && current is not null)
+                UpdateWebPreview();
+        }
+
+        /// <summary>Canvia entre el retall 16:9 i la imatge sencera.</summary>
+        /// <param name="sender">Casella que permet conservar tota la imatge.</param>
+        /// <param name="e">Dades del canvi d’estat de la casella.</param>
+        private void WebWholeImageChanged(object sender, RoutedEventArgs e)
+        {
+            if (!ready || activeTool != WebToolIndex || current is null)
+                return;
+
+            ShowTool();
+            ResetAspect();
+            if (WebWholeImage.IsChecked == true)
+                CanvasView.Fit();
         }
 
         /// <summary>Augmenta el zoom al voltant del centre del llenç.</summary>
@@ -870,16 +1370,18 @@ namespace ImageResizer
             {
                 string fullPath = Path.GetFullPath(file);
                 (BitmapSource bitmap, ImageDetails details) = ImageOperations.Load(fullPath);
-                path = fullPath;
+                originalPath = path = fullPath;
+                parkedCrop = null;
                 originalDetails = details;
                 fileFrames = details.Frames;
                 original = current = saved = bitmap;
                 undo.Clear();
                 redo.Clear();
                 updating = true;
-                ToolSelector.SelectedIndex = activeTool = 0;
+                ToolSelector.SelectedIndex = activeTool = CropToolIndex;
                 Aspects.SelectedIndex = 0;
                 SizePresets.SelectedIndex = 0;
+                CoverData.IsChecked = false;
                 updating = false;
                 ShowTool();
                 RefreshImage(resetView: true);

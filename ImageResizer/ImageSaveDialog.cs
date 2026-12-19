@@ -218,10 +218,13 @@ namespace ImageResizer
         /// <param name="owner">Finestra principal que obre el diàleg.</param>
         /// <param name="sourcePath">Camí actual de la imatge, usat per proposar la carpeta i el nom.</param>
         /// <param name="title">Títol del diàleg.</param>
+        /// <param name="suggestedName">Nom suggerit sense extensió, si es vol personalitzar.</param>
+        /// <param name="filter">Formats permesos o <see langword="null"/> per mostrar tots els disponibles.</param>
         /// <returns>Destinació i opcions acceptades o <see langword="null"/> si s’ha cancel·lat.</returns>
-        public static (string Path, ImageSaveOptions? Options)? Show(Window owner, string sourcePath, string title)
+        public static (string Path, ImageSaveOptions? Options)? Show(Window owner, string sourcePath, string title,
+            string? suggestedName = null, string? filter = null)
         {
-            string[] filterParts = ImageOperations.SaveFilter.Split('|');
+            string[] filterParts = (filter ?? ImageOperations.SaveFilter).Split('|');
             FileFilter[] filters = new FileFilter[filterParts.Length / 2];
             for (int i = 0; i < filters.Length; i++)
                 filters[i] = new FileFilter { Name = filterParts[i * 2], Pattern = filterParts[i * 2 + 1] };
@@ -231,8 +234,8 @@ namespace ImageResizer
             {
                 dialog.SetFileTypes((uint)filters.Length, filters);
                 dialog.SetFileTypeIndex(1);
-                dialog.SetDefaultExtension("png");
-                dialog.SetFileName(Path.GetFileNameWithoutExtension(sourcePath) + " - editada");
+                dialog.SetDefaultExtension(Path.GetExtension(filters[0].Pattern).TrimStart('.'));
+                dialog.SetFileName(suggestedName ?? Path.GetFileNameWithoutExtension(sourcePath) + " - editada");
                 dialog.SetTitle(title);
                 dialog.SetOptions(dialog.GetOptions() | FileSystemOptions);
                 string? directory = Path.GetDirectoryName(sourcePath);

@@ -23,6 +23,7 @@ namespace ImageResizer
 
         #region Private Fields
 
+        private BitmapSource? comparisonImage;
         private Rect dragCrop;
         private DragMode dragMode;
         private Point dragOrigin;
@@ -35,6 +36,7 @@ namespace ImageResizer
         private BitmapSource? image;
         private Vector pan;
         private double ratio;
+        private Int32Rect redaction;
         private double scale = 1;
         private double width;
 
@@ -43,7 +45,7 @@ namespace ImageResizer
         #region Private Nested Types
 
         /// <summary>Identifica la interacció activa durant un arrossegament del ratolí.</summary>
-        private enum DragMode { None, Pan, Resize }
+        private enum DragMode { None, Pan, Redact, Resize }
 
         #endregion Private Nested Types
 
@@ -89,6 +91,14 @@ namespace ImageResizer
         /// <value><see langword="true"/> si s’han de mostrar el marc, la quadrícula i els tiradors.</value>
         public bool CropVisible { get; set; }
 
+        /// <summary>Obtén o assigna el color del rectangle durant l’arrossegament.</summary>
+        /// <value>Color triat o <see langword="null"/> per mostrar només el contorn mentre es dibuixa.</value>
+        public Color? RedactionColor { get; set; } = Colors.Black;
+
+        /// <summary>Obtén o assigna si es pot dibuixar un rectangle per tapar píxels.</summary>
+        /// <value><see langword="true"/> quan l’eina de tapar dades està activa.</value>
+        public bool RedactionEnabled { get; set; }
+
         /// <summary>Obtén el factor de zoom visible.</summary>
         /// <value>Relació entre els píxels físics de la pantalla i els píxels de la imatge. El valor 1 equival al 100 %.</value>
         public double Zoom => scale * VisualTreeHelper.GetDpi(this).DpiScaleX;
@@ -96,6 +106,9 @@ namespace ImageResizer
         #endregion Public Properties
 
         #region Public Events
+
+        /// <summary>Es produeix en confirmar un rectangle de píxels que s’ha de tapar.</summary>
+        public event Action<Int32Rect>? RedactionSelected;
 
         /// <summary>Es produeix quan canvia la vista o el marc de retall.</summary>
         public event EventHandler? ViewChanged;
@@ -137,6 +150,25 @@ namespace ImageResizer
         private static double ClampSize(double value, double minimum, double maximum) =>
             Clamp(value, Math.Min(minimum, maximum), maximum);
 
+        /// <summary>Dibuixa l’abans a la meitat esquerra i el resultat a la dreta.</summary>
+        /// <param name="dc">Context de dibuix de WPF.</param>
+        /// <param name="imageRect">Rectangle que comparteixen les dues imatges a la vista.</param>
+        /// <param name="before">Imatge abans dels ajustos.</param>
+        /// <param name="after">Imatge amb els ajustos previsualitzats.</param>
+        private static void DrawComparison(DrawingContext dc, Rect imageRect, BitmapSource before, BitmapSource after)
+        {
+            double middle = imageRect.Left + imageRect.Width / 2;
+            dc.PushClip(new RectangleGeometry(new Rect(imageRect.Left, imageRect.Top, middle - imageRect.Left, imageRect.Height)));
+            dc.DrawImage(before, imageRect);
+            dc.Pop();
+
+            dc.PushClip(new RectangleGeometry(new Rect(middle, imageRect.Top, imageRect.Right - middle, imageRect.Height)));
+            dc.DrawImage(after, imageRect);
+            dc.Pop();
+
+            dc.DrawLine(Outline, new Point(middle, imageRect.Top), new Point(middle, imageRect.Bottom));
+        }
+
         /// <summary>Calcula la posició d’un tirador o del centre del marc.</summary>
         /// <param name="frame">Rectangle que serveix de referència.</param>
         /// <param name="x">Posició horitzontal relativa: −1 a l’esquerra, 0 al centre i 1 a la dreta.</param>
@@ -173,6 +205,22 @@ namespace ImageResizer
             Point cropCenter = Handle(Crop, 0, 0);
             pan = new Vector((width / 2 - cropCenter.X) * scale, (height / 2 - cropCenter.Y) * scale);
             Refresh();
+        }
+
+        /// <summary>Converteix l’arrossegament del ratolí en un rectangle de píxels dins la imatge.</summary>
+        /// <param name="point">Posició actual del punter al control.</param>
+        /// <returns>Rectangle que cobreix tots els píxels seleccionats o buit si no hi ha prou recorregut.</returns>
+        private Int32Rect GetRedaction(Point point)
+        {
+            if (Math.Abs(point.X - dragStart.X) < 2 || Math.Abs(point.Y - dragStart.Y) < 2)
+                return Int32Rect.Empty;
+
+            Rect area = new(ToImage(dragStart), ToImage(point));
+            int left = Clamp((int)Math.Floor(area.Left), 0, (int)width);
+            int top = Clamp((int)Math.Floor(area.Top), 0, (int)height);
+            int right = Clamp((int)Math.Ceiling(area.Right), 0, (int)width);
+            int bottom = Clamp((int)Math.Ceiling(area.Bottom), 0, (int)height);
+            return right > left && bottom > top ? new Int32Rect(left, top, right - left, bottom - top) : Int32Rect.Empty;
         }
 
         /// <summary>Identifica la part del marc de retall que hi ha sota el punter.</summary>
@@ -327,10 +375,16 @@ namespace ImageResizer
         protected override void OnLostMouseCapture(MouseEventArgs e)
         {
             bool resized = dragMode == DragMode.Resize && Crop != dragCrop;
+            bool redacting = dragMode == DragMode.Redact;
             dragMode = DragMode.None;
             Cursor = Cursors.Arrow;
             if (resized)
                 FrameCrop();
+            if (redacting)
+            {
+                redaction = Int32Rect.Empty;
+                InvalidateVisual();
+            }
             base.OnLostMouseCapture(e);
         }
 
@@ -353,6 +407,12 @@ namespace ImageResizer
                 dragMode = Mode;
                 edgeX = X;
                 edgeY = Y;
+            }
+            else if (e.ChangedButton == MouseButton.Left && RedactionEnabled &&
+                     new Rect(0, 0, width, height).Contains(ToImage(p)))
+            {
+                dragMode = DragMode.Redact;
+                Cursor = Cursors.Cross;
             }
 
             if (dragMode != DragMode.None)
@@ -385,7 +445,12 @@ namespace ImageResizer
                 return;
             }
 
-            if (dragMode == DragMode.Resize)
+            if (dragMode == DragMode.Redact)
+            {
+                redaction = GetRedaction(p);
+                InvalidateVisual();
+            }
+            else if (dragMode == DragMode.Resize)
             {
                 ResizeCrop(p);
                 Refresh();
@@ -405,7 +470,7 @@ namespace ImageResizer
             }
             else
             {
-                Cursor = Cursors.Arrow;
+                Cursor = RedactionEnabled ? Cursors.Cross : Cursors.Arrow;
             }
         }
 
@@ -413,7 +478,17 @@ namespace ImageResizer
         /// <param name="e">Dades de l’alliberament del botó del ratolí.</param>
         protected override void OnMouseUp(MouseButtonEventArgs e)
         {
-            if (dragMode != DragMode.None && e.ChangedButton is MouseButton.Left or MouseButton.Middle)
+            if (dragMode == DragMode.Redact && e.ChangedButton == MouseButton.Left)
+            {
+                Int32Rect area = GetRedaction(e.GetPosition(this));
+                ReleaseMouseCapture();
+                if (RedactionEnabled && !area.IsEmpty)
+                    RedactionSelected?.Invoke(area);
+
+                e.Handled = true;
+            }
+            else if (dragMode != DragMode.None && dragMode != DragMode.Redact &&
+                     e.ChangedButton is MouseButton.Left or MouseButton.Middle)
             {
                 ReleaseMouseCapture();
                 e.Handled = true;
@@ -451,13 +526,21 @@ namespace ImageResizer
                 dc.PushTransform(new ScaleTransform(fill, fill, center.X, center.Y));
             }
 
-            dc.DrawImage(image, imageRect);
+            if (comparisonImage is BitmapSource before)
+                DrawComparison(dc, imageRect, before, image);
+            else
+                dc.DrawImage(image, imageRect);
             if (Angle != 0)
             {
                 dc.Pop();
                 dc.Pop();
             }
             dc.Pop();
+
+            if (!redaction.IsEmpty)
+                dc.DrawRectangle(RedactionColor is Color color ? new SolidColorBrush(color) : null, Outline,
+                    new Rect(ToView(new Point(redaction.X, redaction.Y)),
+                    ToView(new Point(redaction.X + redaction.Width, redaction.Y + redaction.Height))));
 
             if (!CropVisible || Crop.IsEmpty)
                 return;
@@ -505,6 +588,18 @@ namespace ImageResizer
         }
 
         #endregion Protected Methods
+
+        #region Internal Methods
+
+        /// <summary>Assigna o treu la imatge que es mostra a la meitat esquerra de la comparació.</summary>
+        /// <param name="source">Imatge abans dels ajustos o <see langword="null"/> per mostrar només el resultat.</param>
+        internal void SetComparisonImage(BitmapSource? source)
+        {
+            comparisonImage = source;
+            InvalidateVisual();
+        }
+
+        #endregion Internal Methods
 
         #region Public Methods
 
@@ -568,9 +663,11 @@ namespace ImageResizer
         /// <param name="reset">Indica si s’han de reiniciar l’angle, el marc i l’encaix de la vista.</param>
         /// <param name="logicalWidth">Amplada de la imatge original quan es mostra una previsualització reduïda. Amb zero es pren l’amplada de la imatge assignada.</param>
         /// <param name="logicalHeight">Alçada de la imatge original quan es mostra una previsualització reduïda. Amb zero es pren l’alçada de la imatge assignada.</param>
-        public void SetImage(BitmapSource? source, bool reset, int logicalWidth = 0, int logicalHeight = 0)
+        /// <param name="comparison">Imatge que es mostra a la meitat esquerra o <see langword="null"/> si no hi ha comparació.</param>
+        public void SetImage(BitmapSource? source, bool reset, int logicalWidth = 0, int logicalHeight = 0, BitmapSource? comparison = null)
         {
             image = source;
+            comparisonImage = comparison;
             width = logicalWidth > 0 ? logicalWidth : source?.PixelWidth ?? 0;
             height = logicalHeight > 0 ? logicalHeight : source?.PixelHeight ?? 0;
             if (reset)
