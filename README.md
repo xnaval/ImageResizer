@@ -43,12 +43,6 @@ dotnet publish .\ImageResizer.Segmentation\ImageResizer.Segmentation.csproj -c D
 
 Selecciona **Release | x64** i compila **Llenc.Installer**. El resultat es desa a `ImageResizer.Installer\bin\Release\Llenc-x64.msi`. La primera compilació completa restaura les dependències de NuGet i baixa els models grans que faltin a la memòria cau. El projecte verifica els pesos amb SHA-256 i els conserva a `ImageResizer.Segmentation\obj\Models\`. [Instruccions de l’instal·lador](ImageResizer.Installer/README.md)
 
-## Publicació a GitHub
-
-1. **Revisa els fitxers que hi pujaràs.** Inclou el codi font, els projectes, els recursos gràfics i la carpeta `Models`, amb `u2netp.onnx` i els avisos de llicència. El [`.gitignore`](.gitignore) ja exclou `bin/`, `obj/` i `.vs/`. Revisa també qualsevol captura, fotografia de prova o fitxer de configuració local abans d’afegir-lo.
-2. **Defineix la llicència del codi.** Si vols distribuir el codi amb permís de reutilització, afegeix un fitxer `LICENSE` amb la llicència que hagis triat. Els avisos dels models i de les biblioteques corresponen a aquests components.
-3. **Publica el codi i crea una release.** Puja el repositori revisat a GitHub i crea una release amb una etiqueta que coincideixi amb la versió compilada, com ara `v3.5.0`. Adjunta-hi `Llenc-x64.msi` i indica els requisits, els canvis principals i que l’MSI es distribueix sense signar. L’instal·lador supera el límit de 100 MiB dels fitxers versionats amb Git convencional a GitHub. [Releases de GitHub](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) · [Límits de fitxers al repositori](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github)
-
 ## Models i components de tercers
 
 La carpeta [`Models`](ImageResizer.Segmentation/Models/) recull la procedència i els avisos d’U²-Net petit, BiRefNet Lite, MI-GAN i LaMa. L’MSI inclou també els avisos d’ONNX Runtime i SkiaSharp.
